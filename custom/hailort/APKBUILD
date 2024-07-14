@@ -2,7 +2,7 @@
 # Maintainer: 
 pkgname=hailort
 pkgver=4.17.1
-pkgrel=1
+pkgrel=2
 pkgdesc="An open source light-weight and high performance inference framework for Hailo devices"
 url="https://github.com/hailo-ai/hailort"
 arch="all"
@@ -28,6 +28,7 @@ makedepends="
 	py3-wheel
 	"
 subpackages="
+	$pkgname-service:_service
 	$pkgname-static
 	$pkgname-gstreamer:_gst
 	$pkgname-gstreamer-dev:_gst_dev
@@ -37,6 +38,7 @@ subpackages="
 	"
 source="
 	$pkgname-$pkgver.tar.gz::https://github.com/hailo-ai/hailort/archive/refs/tags/v$pkgver.tar.gz
+	init-script
 	10-cmake.patch
 	20-logs.patch
 	30-imports.patch
@@ -99,9 +101,25 @@ package() {
 	rm -r "$pkgdir/$(echo "$pylib" | awk -F/ '{ print $2 }')"
 }
 
+_service() {
+	pkgdesc="$pkgdesc (service)"
+	depends="$pkgname openrc"
+
+	amove usr/bin/hailort_service
+	mkdir -p "$subpkgdir"/etc/conf.d "$subpkgdir"/etc/init.d
+	mv "$pkgdir"/usr/etc/default/hailort_service "$subpkgdir"/etc/conf.d/hailort
+	rm "$pkgdir"/usr/lib/systemd/system/hailort.service
+	cp "$srcdir"/init-script "$subpkgdir"/etc/init.d/hailort
+	chmod +x "$subpkgdir"/etc/init.d/hailort
+	rmdir "$pkgdir"/usr/etc/default
+	rmdir "$pkgdir"/usr/etc
+	rmdir "$pkgdir"/usr/lib/systemd/system
+	rmdir "$pkgdir"/usr/lib/systemd
+}
+
 _gst() {
 	pkgdesc="$pkgdesc (gstreamer plugin)"
-	depends="gst-plugins-base"
+	depends="$pkgname gst-plugins-base"
 	license="LGPL 2.1"
 
 	amove usr/lib/libgsthailo.so
@@ -135,6 +153,7 @@ _py3() {
 
 sha512sums="
 5381fe97f72801c23a8550922bf7cc18f680b8a9610185f326d45ccc9a7fb0a05282b04d154ed04d926308da296188b35dbfbf2b5d5994be5a4eba0d8d1f944d  hailort-4.17.1.tar.gz
+3105fb3294ff66018990558c8f6ad977b0eb3d58f505d8448e667ef897fc09aa8570703cd0349a17f66703f27ed17a967a7f76724ae9f640d00702b51a511f56  init-script
 96d0719fe6ae5e0f72c2fc021831cccd9916c0b3e01e685ec0f839b8d06710dc9ec8e7b1b793d6de56b58474b08be04f897a9cf4ce5d1f7c11da768556225565  10-cmake.patch
 c41cb78d50519dc8a2214fc421c913bbe3dd88521677ac6b08c64578120178203273c74d0bd44e8891716c234acd0649ca6725ce0e84a200ea3bc8b6565eae32  20-logs.patch
 1e6ea37057f7568078c8353c7ffb7e1daf9de208ecbd3c98e6ea9cdc0ff4d91c44d2fbdb9464ac9aaa57c38d5ed983ca2654a428c499316376c9940a87d6eabc  30-imports.patch

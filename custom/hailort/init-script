@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+
+command=/usr/bin/hailo_service
+pidfile=/run/hailo/hailort_service.pid
+extra_started_commands="reload"
+
+reload() {
+  ebegin "Reloading ${RC_SVCNAME}"
+  start-stop-daemon --signal HUP --pidfile "${pidfile}"
+  eend $?
+}
