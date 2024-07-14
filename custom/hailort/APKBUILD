@@ -2,7 +2,7 @@
 # Maintainer: 
 pkgname=hailort
 pkgver=4.17.1
-pkgrel=0
+pkgrel=1
 pkgdesc="An open source light-weight and high performance inference framework for Hailo devices"
 url="https://github.com/hailo-ai/hailort"
 arch="all"
@@ -19,6 +19,7 @@ makedepends="
 	py3-pybind11-dev
 	protobuf-dev
 	grpc-dev
+	grpc-plugins
 	benchmark-dev
 	nlohmann-json
 	python3-dev
@@ -53,6 +54,8 @@ build() {
 		-DCMAKE_INSTALL_PREFIX=/usr \
 		-DCMAKE_INSTALL_LIBDIR=lib \
 		-DBUILD_SHARED_LIBS=OFF \
+		-DHAILO_BUILD_SERVICE=ON \
+		-DHAILO_GRPC_CPP_PLUGIN_EXECUTABLE=$(which grpc_cpp_plugin)\
 		-DCMAKE_BUILD_TYPE=Release \
 		$crossopts
 	cmake --build build --config release
@@ -63,6 +66,8 @@ build() {
 		-DBUILD_SHARED_LIBS=ON \
 		-DHAILO_BUILD_GSTREAMER=1 \
 		-DHAILO_BUILD_PYBIND=1 \
+		-DHAILO_BUILD_SERVICE=ON \
+		-DHAILO_GRPC_CPP_PLUGIN_EXECUTABLE=$(which grpc_cpp_plugin)\
 		-DPYBIND11_PYTHON_VERSION=$(python --version | awk '{ split($2,v,"."); print v[1] "." v[2] }') \
 		-DCMAKE_BUILD_TYPE=Release \
 		$crossopts
@@ -121,6 +126,7 @@ _py3() {
 		py3-netifaces
 		py3-numpy
 		py3-verboselogs
+		py3-setuptools
 	"
 
 	amove usr/bin/hailo
@@ -129,7 +135,7 @@ _py3() {
 
 sha512sums="
 5381fe97f72801c23a8550922bf7cc18f680b8a9610185f326d45ccc9a7fb0a05282b04d154ed04d926308da296188b35dbfbf2b5d5994be5a4eba0d8d1f944d  hailort-4.17.1.tar.gz
-725463c6f2c04416eb72b1ae0db91256f23a03bae9c0bfb459aa3ebb59f8e677874cb1e3c085b8ecd253d7b936ed9bb54efbc42a9c7b16813fe164af67d7f71e  10-cmake.patch
-3d89ceaa2b8d32e63bcfe28706f666b6395d41d10686a7c0faeca10354849305a218cf3c9956a86903c51134c3a3cf55819638d49a436cee5b600ad18cac064d  20-logs.patch
+96d0719fe6ae5e0f72c2fc021831cccd9916c0b3e01e685ec0f839b8d06710dc9ec8e7b1b793d6de56b58474b08be04f897a9cf4ce5d1f7c11da768556225565  10-cmake.patch
+c41cb78d50519dc8a2214fc421c913bbe3dd88521677ac6b08c64578120178203273c74d0bd44e8891716c234acd0649ca6725ce0e84a200ea3bc8b6565eae32  20-logs.patch
 1e6ea37057f7568078c8353c7ffb7e1daf9de208ecbd3c98e6ea9cdc0ff4d91c44d2fbdb9464ac9aaa57c38d5ed983ca2654a428c499316376c9940a87d6eabc  30-imports.patch
 "

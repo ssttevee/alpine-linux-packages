@@ -462,3 +462,15 @@ diff -Nurp a/hailort/libhailort/src/vdma/driver/hailort_driver.cpp b/hailort/lib
          return;
      }
  
+--- a/hailort/common/utils.hpp	2024-07-14 02:59:45.251650777 +0000
++++ b/hailort/common/utils.hpp	2024-07-14 02:59:52.955753128 +0000
+@@ -270,7 +270,7 @@ inline hailo_status get_status(const Exp
+ #define _CHECK_GRPC_STATUS(status, ret_val, warning_msg)                                                                         \
+     do {                                                                                                                         \
+         if (!status.ok()) {                                                                                                      \
+-            LOGGER__ERROR("CHECK_GRPC_STATUS failed with error code: {}.", status.error_code());                                 \
++            LOGGER__ERROR("CHECK_GRPC_STATUS failed with error code: {}.", (int) status.error_code());                                 \
+             LOGGER__WARNING(warning_msg);                                                                                        \
+             return ret_val;                                                                                                      \
+         }                                                                                                                        \
+

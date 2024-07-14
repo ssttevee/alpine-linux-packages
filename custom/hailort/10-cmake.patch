@@ -131,7 +131,7 @@ diff -Nurp a/hailort/cmake/external/grpc.cmake b/hailort/cmake/external/grpc.cma
 -    endif()
 -endif()
 \ No newline at end of file
-+find_package(grpc REQUIRED)
++find_package(gRPC REQUIRED)
 diff -Nurp a/hailort/cmake/external/json.cmake b/hailort/cmake/external/json.cmake
 --- a/hailort/cmake/external/json.cmake	2024-05-16 09:11:22
 +++ b/hailort/cmake/external/json.cmake	2024-07-02 23:30:29
@@ -404,12 +404,26 @@ diff -Nurp a/hailort/libhailort/src/CMakeLists.txt b/hailort/libhailort/src/CMak
 diff -Nurp a/hailort/rpc/CMakeLists.txt b/hailort/rpc/CMakeLists.txt
 --- a/hailort/rpc/CMakeLists.txt	2024-05-16 09:11:22
 +++ b/hailort/rpc/CMakeLists.txt	2024-07-02 23:30:31
-@@ -36,7 +36,7 @@ set_target_properties(hailort_rpc_grpc_proto PROPERTIE
+@@ -10,13 +10,6 @@ set(hailort_rpc_grpc_srcs "${CMAKE_CURRE
+ set(hailort_rpc_grpc_hdrs "${CMAKE_CURRENT_BINARY_DIR}/hailort_rpc.grpc.pb.h")
+ 
+ set(HAILO_PROTOBUF_PROTOC $<TARGET_FILE:protobuf::protoc>)
+-if(HAILO_BUILD_SERVICE)
+-    if(CMAKE_HOST_UNIX)
+-        set(HAILO_GRPC_CPP_PLUGIN_EXECUTABLE "${HAILO_EXTERNAL_DIR}/grpc-build/grpc_cpp_plugin")
+-    else()
+-        set(HAILO_GRPC_CPP_PLUGIN_EXECUTABLE "${HAILO_EXTERNAL_DIR}/grpc-build/Release/grpc_cpp_plugin.exe")
+-    endif()
+-endif()
+ 
+ add_custom_command(
+     OUTPUT "${hailort_rpc_proto_srcs}" "${hailort_rpc_proto_hdrs}" "${hailort_rpc_grpc_srcs}" "${hailort_rpc_grpc_hdrs}"
+@@ -36,7 +29,7 @@ add_library(hailort_rpc_grpc_proto STATI
      ${hailort_rpc_proto_hdrs})
  
  set_target_properties(hailort_rpc_grpc_proto PROPERTIES POSITION_INDEPENDENT_CODE ON)
 -target_link_libraries(hailort_rpc_grpc_proto libprotobuf-lite grpc++_unsecure)
-+target_link_libraries(hailort_rpc_grpc_proto protobuf-lite grpc++_unsecure)
++target_link_libraries(hailort_rpc_grpc_proto protobuf-lite absl_cord absl_cordz_info absl_cordz_functions absl_synchronization gpr grpc_unsecure grpc++_unsecure)
  # Include generated *.pb.h files
  target_include_directories(hailort_rpc_grpc_proto PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
  disable_exceptions(hailort_rpc_grpc_proto)
@@ -486,3 +500,16 @@ diff -Nurp a/hailort/libhailort/src/CMakeLists.txt b/hailort/libhailort/src/CMak
      COMPONENT libhailort
  )
 +endif()
+
+--- a/hailort/hailort_service/CMakeLists.txt	2024-07-14 01:01:08.852798490 +0000
++++ b/hailort/hailort_service/CMakeLists.txt	2024-07-14 02:42:24.786185358 +0000
+@@ -19,7 +19,7 @@ add_executable(hailort_service
+     ${HAILO_FULL_OS_DIR}/event.cpp # TODO HRT-10681: move event.cpp to common
+ )
+ target_compile_options(hailort_service PRIVATE ${HAILORT_COMPILE_OPTIONS})
+-set_property(TARGET hailort_service PROPERTY CXX_STANDARD 14)
++set_property(TARGET hailort_service PROPERTY CXX_STANDARD 17)
+ target_link_libraries(hailort_service
+     libhailort
+     spdlog::spdlog
+
