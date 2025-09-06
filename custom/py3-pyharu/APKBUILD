@@ -1,0 +1,41 @@
+# Contributor: 
+# Maintainer: 
+pkgname=py3-pyharu
+_commit=327562bf7ed053f666cfcaf88bbd5fb753879ef7
+#_pkgreal is used by apkbuild-pypi to find modules at PyPI
+_pkgreal=pyharu
+pkgver=0_git20221011
+pkgrel=0
+pkgdesc="Python bindings to libhpdf aka Haru PDF C library"
+url="https://github.com/ssttevee/pyharu"
+arch="all"
+license="Zlib"
+depends="
+	python3
+	libharu
+	"
+checkdepends="python3-dev"
+makedepends="
+	cython
+	libharu-dev
+	py3-setuptools
+	"
+source="https://github.com/ssttevee/pyharu/archive/$_commit/pyharu-$_commit.tar.gz"
+builddir="$srcdir/$_pkgreal-$_commit"
+
+build() {
+	python3 setup.py build -j ${JOBS:-2}
+}
+
+package() {
+	PYTHONPATH=$pkgdir`python3 -c "import site; print(site.getsitepackages()[0])"` \
+	python3 setup.py install \
+		--prefix=/usr \
+		--root="$pkgdir"
+	install -D -m 644 LICENSE \
+		"$pkgdir"/usr/share/licenses/$pkgname/LICENSE
+}
+
+sha512sums="
+ab207d40db01943cdb1e28c0316fd9513e3440419b4d3f23feed994cae0cf2196bcd620f30140262d33ea7d3dadb7ebf3f17063e7605177df66667aa68382e4f  pyharu-327562bf7ed053f666cfcaf88bbd5fb753879ef7.tar.gz
+"
