@@ -1,10 +1,10 @@
-# Contributor: 
-# Maintainer: 
+# Contributor:
+# Maintainer:
 pkgname=py3-pyharu
-_commit=327562bf7ed053f666cfcaf88bbd5fb753879ef7
+_commit=582171fece65903285312b345afd03a98c18f3c7
 #_pkgreal is used by apkbuild-pypi to find modules at PyPI
 _pkgreal=pyharu
-pkgver=0_git20221011
+pkgver=0_git20250913
 pkgrel=0
 pkgdesc="Python bindings to libhpdf aka Haru PDF C library"
 url="https://github.com/ssttevee/pyharu"
@@ -37,5 +37,5 @@ package() {
 }
 
 sha512sums="
-ab207d40db01943cdb1e28c0316fd9513e3440419b4d3f23feed994cae0cf2196bcd620f30140262d33ea7d3dadb7ebf3f17063e7605177df66667aa68382e4f  pyharu-327562bf7ed053f666cfcaf88bbd5fb753879ef7.tar.gz
+649af05b206a31000dbc80ba88bf65c62773854e22f84421de6b65fc4c0f60926b0549dcf3c712bd2ed565c0aff5f4747b2e1fcf9fa8ac255e1b5445d87b517e  pyharu-582171fece65903285312b345afd03a98c18f3c7.tar.gz
 "
