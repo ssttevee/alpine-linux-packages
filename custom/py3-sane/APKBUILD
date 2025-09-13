@@ -1,0 +1,39 @@
+# Contributor:
+# Maintainer:
+pkgname=py3-sane
+#_pkgreal is used by apkbuild-pypi to find modules at PyPI
+_pkgreal=sane
+pkgver=2.9.2
+pkgrel=0
+pkgdesc="The SANE module provides an interface to the SANE scanner and frame grabber interface for Linux."
+url="https://github.com/python-pillow/Sane"
+arch="all"
+license="custom"
+depends="
+	python3
+	sane
+	"
+checkdepends="python3-dev"
+makedepends="
+	sane-dev
+	py3-setuptools
+	"
+source="$pkgname-$pkgver.tar.gz::https://github.com/python-pillow/Sane/archive/refs/tags/v${pkgver}.tar.gz"
+builddir="$srcdir/$_pkgreal-$pkgver"
+
+build() {
+	python3 setup.py build -j ${JOBS:-2}
+}
+
+package() {
+	PYTHONPATH=$pkgdir`python3 -c "import site; print(site.getsitepackages()[0])"` \
+	python3 setup.py install \
+		--prefix=/usr \
+		--root="$pkgdir"
+	install -D -m 644 COPYING \
+		"$pkgdir"/usr/share/licenses/$pkgname/LICENSE
+}
+
+sha512sums="
+98dafb3e748d4b1673fa469ce4bdaf4ece48322ff5c3776975e269042dbe14486c4bb5661870f50ff53e58119d82f72e2ead4197dd9393fefd2ef7fedd018136  py3-sane-2.9.2.tar.gz
+"
