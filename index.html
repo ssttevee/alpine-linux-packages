@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+
+<body
+    style="display:flex;height:100vh;align-content:center;align-items:center;justify-content:center;flex-direction:column;font-family:sans-serif">
+    <h1>Steve's Alpine Linux Package Repo</h1>
+    <pre style="display:inline-block;padding:1rem;background-color:#eee;user-select:all">
+wget -O /etc/apk/keys/muki.pw-5f397f18.rsa.pub https://alpine.linux.pkg.muki.pw/muki.pw-5f397f18.rsa.pub
+echo "https://alpine.linux.pkg.muki.pw/v3.20/custom" >> /etc/apk/repositories
+apk update</pre>
+    <a href="https://github.com/ssttevee/alpine-linux-packages" style="color:#888;text-decoration:none;margin-top:1rem">GitHub</a>
+</body>
+
+</html>
