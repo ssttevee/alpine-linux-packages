@@ -1,6 +1,6 @@
 #!/bin/sh
 
-set -ex
+set -e
 
 SCRIPT_DIR=$(dirname $(realpath $0))
 KEY_DIR=$SCRIPT_DIR/.abuild
@@ -12,25 +12,50 @@ PACKAGES="$@"
 DOCKER=container
 
 mkdir -p "$SCRIPT_DIR/packages/v${ALPINE_VERSION}"
-# -v "$KEY_DIR/$KEY_FILE.pub:/etc/apk/keys/$KEY_FILE.pub" \
+
+if ! container i inspect alpine:$ALPINE_VERSION-abuild > /dev/null 2>&1; then
+    ctxdir="$(mktemp -d)"
+    trap 'rm -rf "$ctxdir"' EXIT
+    cat > "$ctxdir/Dockerfile" <<EOF
+FROM alpine:$ALPINE_VERSION
+RUN apk add alpine-sdk lua-aports doas
+RUN adduser -D builder && \
+    addgroup builder abuild && \
+    echo "permit nopass :abuild" > /etc/doas.d/doas.conf
+USER builder
+EOF
+    "$DOCKER" build -f "$ctxdir/Dockerfile" "$ctxdir" -t alpine:$ALPINE_VERSION-abuild
+    trap - EXIT
+fi
+
 "$DOCKER" run --name "$CONTAINER" \
-    -v "$KEY_DIR:/root/.abuild" \
+    -v "$KEY_DIR:/home/builder/.abuild" \
     -v "$SCRIPT_DIR:$SCRIPT_DIR" \
-    -v "$SCRIPT_DIR/packages:/root/packages" \
+    -v "$SCRIPT_DIR/packages:/home/builder/packages" \
     -w "$SCRIPT_DIR" \
-    -dt "alpine:$ALPINE_VERSION"
+    -dt "alpine:$ALPINE_VERSION-abuild"
 trap '"$DOCKER" rm -f "$CONTAINER"' EXIT
 
-"$DOCKER" exec "$CONTAINER" apk add alpine-sdk
-"$DOCKER" exec "$CONTAINER" cp /root/.abuild/$KEY_FILE.pub /etc/apk/keys/
+"$DOCKER" exec "$CONTAINER" doas cp /home/builder/.abuild/$KEY_FILE.pub /etc/apk/keys/
 
 if [ "$REPO" != "$(basename "$REPO")" ]; then
     REPOSUBDIR="/$(dirname "$REPO")"
 fi
 
-for package in $PACKAGES; do
+if [ -n "$PACKAGES" ]; then
+    for package in $PACKAGES; do
+        "$DOCKER" exec \
+            -e PACKAGER_PRIVKEY="/home/builder/.abuild/$KEY_FILE" \
+            -e REPODEST="/home/builder/packages/v$ALPINE_VERSION$REPOSUBDIR" \
+            -w "$SCRIPT_DIR/$REPO/$package" "$CONTAINER" \
+            abuild -f -F -r
+    done
+else
     "$DOCKER" exec \
-        -e PACKAGER_PRIVKEY="/root/.abuild/$KEY_FILE" \
+        -e PACKAGER_PRIVKEY="/home/builder/.abuild/$KEY_FILE" \
         -w "$SCRIPT_DIR/$REPO/$package" "$CONTAINER" \
-        abuild -P "/root/packages/v${ALPINE_VERSION}${REPOSUBDIR}" -F -r
-done
+        buildrepo \
+            -a "$SCRIPT_DIR$REPOSUBDIR" \
+            -d "/home/builder/packages/v$ALPINE_VERSION$REPOSUBDIR" \
+            "$(basename "$REPO")"
+fi
