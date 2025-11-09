@@ -9,7 +9,7 @@ CONTAINER=apkbuild
 ALPINE_VERSION=3.22
 REPO=jetson/jetpack-7.0
 PACKAGES="$@"
-DOCKER=container
+DOCKER=$(which container podman docker | grep ^/ | head -1)
 
 mkdir -p "$SCRIPT_DIR/packages/v${ALPINE_VERSION}"
 
@@ -32,11 +32,18 @@ fi
     -v "$KEY_DIR:/home/builder/.abuild" \
     -v "$SCRIPT_DIR:$SCRIPT_DIR" \
     -v "$SCRIPT_DIR/packages:/home/builder/packages" \
-    -w "$SCRIPT_DIR" \
+    -e PACKAGER_PRIVKEY="/home/builder/.abuild/$KEY_FILE" \
     -dt "alpine:$ALPINE_VERSION-abuild"
 trap '"$DOCKER" rm -f "$CONTAINER"' EXIT
 
+CLONE_DIR="/home/builder/$(basename "$SCRIPT_DIR")"
+
 "$DOCKER" exec "$CONTAINER" doas cp /home/builder/.abuild/$KEY_FILE.pub /etc/apk/keys/
+"$DOCKER" exec "$CONTAINER" doas git clone "$SCRIPT_DIR" "$CLONE_DIR"
+"$DOCKER" exec "$CONTAINER" doas chown -R builder:builder "$CLONE_DIR"
+if [ -f "$SCRIPT_DIR/$REPO/generate.sh" ]; then
+    "$DOCKER" exec "$CONTAINER" sh "$CLONE_DIR/$REPO/generate.sh" $PACKAGES
+fi
 
 if [ "$REPO" != "$(basename "$REPO")" ]; then
     REPOSUBDIR="/$(dirname "$REPO")"
@@ -45,17 +52,14 @@ fi
 if [ -n "$PACKAGES" ]; then
     for package in $PACKAGES; do
         "$DOCKER" exec \
-            -e PACKAGER_PRIVKEY="/home/builder/.abuild/$KEY_FILE" \
             -e REPODEST="/home/builder/packages/v$ALPINE_VERSION$REPOSUBDIR" \
-            -w "$SCRIPT_DIR/$REPO/$package" "$CONTAINER" \
+            -w "$CLONE_DIR/$REPO/$package" "$CONTAINER" \
             abuild -f -F -r
     done
 else
-    "$DOCKER" exec \
-        -e PACKAGER_PRIVKEY="/home/builder/.abuild/$KEY_FILE" \
-        -w "$SCRIPT_DIR/$REPO/$package" "$CONTAINER" \
+    "$DOCKER" exec "$CONTAINER" \
         buildrepo \
-            -a "$SCRIPT_DIR$REPOSUBDIR" \
+            -a "$CLONE_DIR$REPOSUBDIR" \
             -d "/home/builder/packages/v$ALPINE_VERSION$REPOSUBDIR" \
             "$(basename "$REPO")"
 fi
