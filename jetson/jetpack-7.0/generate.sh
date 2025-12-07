@@ -140,6 +140,7 @@ function isomitted {
 
 function generate {
     local url="$1"
+    local package_commands='	mkdir -p "$(dirname "$pkgdir")"'$'\n''	cp -r "$srcdir/data" "$pkgdir"'
 
     pkg_name="$(basename "$(dirname "$url")")"
     if isomitted "$pkg_name"; then
@@ -184,11 +185,19 @@ function generate {
         fi
 
         if [ -f "$src_dir/control/$deb_file" ] && [ ! -f "$pkg_dir/$alpine_file" ]; then
-            extra_package_commands="$extra_package_commands"$'\n'"	cp \$srcdir/control/$deb_file $alpine_file"
-            extra_package_commands="$extra_package_commands"$'\n'"	install=\"\$install $alpine_file\""
+            package_commands="$package_commands"$'\n'"	cp \$srcdir/control/$deb_file $alpine_file"
+            package_commands="$package_commands"$'\n'"	install=\"\$install $alpine_file\""
             extra_cleanup_files="$extra_cleanup_files $alpine_file"
         fi
     done
+
+    if [ -d "$src_dir/data/usr/lib/modules" ]; then
+        # this is prepended in reversed order
+        package_commands='	rmdir "$srcdir/data/usr" || true'$'\n'"$package_commands"
+        package_commands='	rmdir "$srcdir/data/usr/lib" || true'$'\n'"$package_commands"
+        package_commands='	mv "$srcdir/data/usr/lib/modules" "$pkgdir/lib"'$'\n'"$package_commands"
+        package_commands='	mkdir -p "$pkgdir/lib"'$'\n'"$package_commands"
+    fi
 
     src_files="$(ls -1 "$pkg_dir" | sed -e '/^pkg$/d' -e '/^src$/d' -e '/^APKBUILD/d')"
 
@@ -246,8 +255,7 @@ unpack() {
 }
 
 package() {
-	mkdir -p "\$(dirname "\$pkgdir")"
-	cp -r "\$srcdir/data" "\$pkgdir"$extra_package_commands
+$package_commands
 }$cleanup_function
 
 sha512sums="
