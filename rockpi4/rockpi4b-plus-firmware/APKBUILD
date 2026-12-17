@@ -1,0 +1,23 @@
+pkgname=rockpi4b-plus-firmware
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Ampak AP6212 firmware aliases and Bluetooth patch for Radxa ROCK Pi 4B Plus"
+url="https://github.com/radxa/rkwifibt"
+arch="noarch"
+license="custom:proprietary"
+depends="linux-firmware-brcm linux-firmware-cypress"
+options="!check" # test.sh checks the installed APK with its firmware dependencies
+_commit=b61a1e8499a4f1956ef417cbcfaa6c2cf805ce08
+source="https://raw.githubusercontent.com/radxa/rkwifibt/$_commit/firmware/broadcom/AP6212A1/bt/BCM4343A1.hcd"
+
+package() {
+	local fw="$pkgdir/lib/firmware/brcm" board=radxa,rockpi4b-plus
+	# The controller reports BCM43430A1 but requires Ampak's BCM4343A1 patch.
+	install -Dm644 "$srcdir/BCM4343A1.hcd" "$fw/BCM43430A1.$board.hcd"
+	ln -s brcmfmac43430-sdio.bin.zst "$fw/brcmfmac43430-sdio.$board.bin.zst"
+	ln -s brcmfmac43430-sdio.AP6212.txt.zst "$fw/brcmfmac43430-sdio.$board.txt.zst"
+}
+
+sha512sums="
+1ed71a22b5757439437688c185dd1a7234bd7794873524012ef8cc49f05c8b70fade76a3a656ece5c75f485e6c5bba85eff8cf73968c3ffa17f9bd29002c3b14  BCM4343A1.hcd
+"
