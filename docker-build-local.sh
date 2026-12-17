@@ -42,7 +42,7 @@ CLONE_DIR="/home/builder/$(basename "$SCRIPT_DIR")"
 "$DOCKER" exec "$CONTAINER" doas git clone "$SCRIPT_DIR" "$CLONE_DIR"
 "$DOCKER" exec "$CONTAINER" doas chown -R builder:builder "$CLONE_DIR"
 if [ -f "$SCRIPT_DIR/$REPO/generate.sh" ]; then
-    "$DOCKER" exec "$CONTAINER" sh "$CLONE_DIR/$REPO/generate.sh" $PACKAGES
+    "$DOCKER" exec "$CONTAINER" sh "$CLONE_DIR/$REPO/generate.sh" # $PACKAGES
 fi
 
 if [ "$REPO" != "$(basename "$REPO")" ]; then
