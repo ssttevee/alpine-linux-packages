@@ -5,14 +5,14 @@
 	"build": {
 		"dockerfile": "Dockerfile",
 		// Update 'VARIANT' to pick an Alpine version: 3.13, 3.14, 3.15, 3.16
-		"args": { "VARIANT": "3.16" }
+		"args": { "VARIANT": "3.18" }
 	},
 
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
 
 	// Use 'postCreateCommand' to run commands after the container is created.
-	"postCreateCommand": "sudo cp /home/vscode/.abuild/steve-5f397f18.rsa.pub /etc/apk/keys/; echo /home/vscode/packages/custom | sudo tee -a /etc/apk/repositories",
+	"postCreateCommand": "sudo cp /home/vscode/.abuild/muki.pw-5f397f18.rsa.pub /etc/apk/keys/; echo /home/vscode/packages/custom | sudo tee -a /etc/apk/repositories",
 
 	// Replace when using a ptrace-based debugger like C++, Go, and Rust
 	// "runArgs": [ "--init", "--cap-add=SYS_PTRACE", "--security-opt", "seccomp=unconfined" ],
