@@ -1,0 +1,5 @@
+FROM alpine:3.24
+RUN apk add --no-cache alpine-sdk gcc-aarch64-none-elf gcc-arm-none-eabi bison flex python3 py3-setuptools python3-dev swig bash openssl-dev gnutls-dev py3-elftools dtc dtc-dev coreutils util-linux-misc && adduser -D -u 10000 builder && addgroup builder abuild
+USER builder
+WORKDIR /home/builder
+ENV PACKAGER="Rocklab <bench@rocklab.invalid>" JOBS=8 MAKEFLAGS=-j8 CHOST=aarch64-alpine-linux-musl CROSS_COMPILE=aarch64-none-elf- CBUILDROOT=/home/builder/armroot SOURCE_DATE_EPOCH=1783381843

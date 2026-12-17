@@ -1,0 +1,58 @@
+pkgname=u-boot-rockpi4
+pkgver=2026.07
+pkgrel=0
+pkgdesc="SD/eMMC bootloader for Radxa ROCK Pi 4B+ (U-Boot and TF-A)"
+url="https://docs.u-boot.org/en/latest/board/rockchip/rockchip.html"
+arch="aarch64"
+license="GPL-2.0-or-later AND BSD-3-Clause"
+makedepends="gcc-aarch64-none-elf gcc-arm-none-eabi bison flex python3 py3-setuptools
+	python3-dev swig bash openssl-dev gnutls-dev py3-elftools dtc dtc-dev coreutils util-linux-misc"
+_uboot=ece349ade2973e220f524ce59e59711cc919263f
+_tfa=c17351450c8a513ca3f30f936e26a71db693a145
+_tfaver=2.13.0
+source="u-boot-$pkgver.tar.gz::https://codeload.github.com/u-boot/u-boot/tar.gz/$_uboot
+	trusted-firmware-a-$_tfaver.tar.gz::https://codeload.github.com/TrustedFirmware-A/trusted-firmware-a/tar.gz/$_tfa"
+builddir="$srcdir/u-boot-$_uboot"
+_board=rock-pi-4-rk3399
+_control=rockchip/rk3399-rock-pi-4a
+_linux=rockchip/rk3399-rock-pi-4b-plus.dtb
+
+build() {
+	local tfa="$srcdir/trusted-firmware-a-$_tfa" key
+	unset CFLAGS CPPFLAGS CXXFLAGS LDFLAGS CC LD ARCH
+	export CROSS_COMPILE=aarch64-none-elf-
+	make -C "$tfa" PLAT=rk3399 CROSS_COMPILE="$CROSS_COMPILE" bl31
+	make "${_board}_defconfig"
+	# SPL and U-Boot use the proven 4A control DT; Linux gets its own 4B+ DT.
+	for key in DEFAULT_DEVICE_TREE OF_LIST SPL_OF_LIST; do
+		scripts/config --file .config --set-str "CONFIG_$key" "$_control"
+	done
+	scripts/config --file .config --set-str CONFIG_DEFAULT_FDT_FILE "$_linux"
+	make olddefconfig
+	make BL31="$tfa/build/rk3399/release/bl31/bl31.elf"
+}
+
+check() {
+	local key blob=u-boot-rockchip.bin fit_offset=$(( (16384 - 64) * 512 ))
+	for key in TPL SPL_LOAD_FIT CMD_TFTPBOOT CMD_DHCP CMD_CRC32 CMD_BOOTI CMD_USB_MASS_STORAGE CMD_UNZIP; do
+		grep -Fxq "CONFIG_$key=y" .config || return 1
+	done
+	grep -Fxq 'CONFIG_BAUDRATE=1500000' .config
+	grep -Fxq 'CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x4000' .config
+	grep -Fxq "CONFIG_DEFAULT_FDT_FILE=\"$_linux\"" .config
+	test "$(fdtget u-boot.dtb / model)" = 'Radxa ROCK Pi 4A'
+	test "$(fdtget u-boot.itb /configurations/config-1 firmware)" = atf-1
+	test -s idbloader.img && test -s u-boot.itb || return 1
+	test "$(stat -c %s "$blob")" -le "$(( (32768 - 64) * 512 ))"
+	cmp -n "$(stat -c %s idbloader.img)" idbloader.img "$blob"
+	cmp -n "$(stat -c %s u-boot.itb)" u-boot.itb "$blob" 0 "$fit_offset"
+}
+
+package() {
+	install -Dm644 u-boot-rockchip.bin "$pkgdir/usr/share/u-boot/$_board/u-boot-rockchip.bin"
+}
+
+sha512sums="
+0bb8702c33205459874f86102076865ff6f8559cd83b71b085f1964294ce99201c8c43c4531cbcaca93bbc9863d2dc978e358ac4eecb2ec5387d280b583bb6b9  u-boot-2026.07.tar.gz
+2e148aad776bf9c290ec2609040618143b14126400b08a3fd31d3fa190bfd9e70c999383d5023329e65ecaa11ca755582bde15542cb55523e0aad07e902f7fcc  trusted-firmware-a-2.13.0.tar.gz
+"
