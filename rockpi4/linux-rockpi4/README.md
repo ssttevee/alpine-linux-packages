@@ -15,6 +15,30 @@ The generator reads `main/linux-lts` via `git archive`, not the checkout. Use a 
 
 `rockpi4.config` promotes drivers needed before the diskless modloop is available. The fragment accepts built-ins (`CONFIG_NAME=y`) only. Existing settings are replaced in place and missing settings and comments appended in fragment order. At the pinned revision this reproduces the image project's `0001-linux-lts-build-in-RK3399-board-drivers.patch` config byte for byte, without audio changes. The test pins that digest and package metadata; review both before updating the baseline.
 
+## Offline x86_64 → ARM64 development build
+
+After generation above, run from this directory with Bash and Docker. Use a fresh volume for every build; the source cache must contain both matching upstream archives. The build runs as UID 10000 with no network, using native Clang/LLVM, not QEMU. `-d` skips automatic dependency installation; the image supplies host build tools. This packages the ARM64 runtime and docs only. The upstream `-dev` package contains host executables and must not be distributed as ARM64 from this build. Use a native ARM64 builder for that package.
+
+```bash
+set -eo pipefail
+image=local/rocklab-kernel:3.24
+docker build -t "$image" - < Containerfile
+volume=$(docker volume create)
+echo "Build volume: $volume"
+mkdir "$work/rockpi4" "$work/distfiles"
+cp -r "$work/linux-rockpi4" "$work/rockpi4/"
+cp "$aports/../distfiles/"{linux-6.18.tar.xz,patch-6.18.44.patch.xz} "$work/distfiles/"
+tar -C "$work" -cf - rockpi4 distfiles | docker run --rm -i --network none -v "$volume:/work" "$image" tar xf -
+epoch=$(git -c safe.directory="$aports" -C "$aports" show -s --format=%ct "$rev")
+docker run --rm -i --network none --cpus=10 --memory=24g -v "$volume:/work" \
+  --tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755 -e SOURCE_DATE_EPOCH="$epoch" \
+  "$image" sh -s < cross-build.sh
+mkdir "$work/result"
+docker run --rm --network none -v "$volume:/work:ro" "$image" tar -C /work/output -cf - keys rockpi4 | tar -C "$work/result" -xf -
+```
+
+Keep the public key and repository together. The disposable APK private key disappears with the container. Do not publish these development packages. Remove only your own build volume after exporting and testing; it contains the compiler cache, kernel module signing material and build tree. For debugging a completed compilation with no output directory yet, use `sh -s -- package-only` instead; never reuse a stale tree after changing inputs.
+
 ## Optional Alpine smoke test (no kernel build)
 
 From the same shell, with Docker and the two cached distfiles, send only the selected inputs to a disposable Alpine container. This checks real abuild source verification and patching, then resolves the config with LLVM for arm64. It does not require a signing key or ARM emulation.

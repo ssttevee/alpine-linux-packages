@@ -1,0 +1,36 @@
+#!/bin/sh
+# Run in the disposable x86_64 Alpine builder, not on the Docker host.
+set -eu
+cd /work/rockpi4/linux-rockpi4
+[ "$(uname -m)" = x86_64 ] && [ "$(abuild -A)" = aarch64 ] || exit 1
+export USE_CCACHE=1 CBUILDROOT=/work/sysroot
+export REPODEST=/work/output pkgbasedir=/work/output/staging
+: "${SOURCE_DATE_EPOCH:?set to the aports revision timestamp}"
+mkdir "$REPODEST"
+mkdir -p "$CBUILDROOT"
+apk --usermode --root "$CBUILDROOT" --initdb --arch aarch64 --no-network --no-scripts add
+case ${1:-build} in
+    build) abuild -d -K validate fetch unpack prepare build ;;
+    package-only) test -s src/build-rockpi4.aarch64/vmlinux ;;
+    *) exit 2 ;;
+esac
+out=src/build-rockpi4.aarch64
+readelf -h "$out/vmlinux" | grep -q 'Machine:.*AArch64'
+release=$(cat "$out/include/config/kernel.release")
+case $release in *-rockpi4) ;; *) exit 1 ;; esac
+# Header tools target the build machine. Never label them as native ARM64 tools.
+export APKBUILD=$PWD/runtime.APKBUILD
+printf '%s\n' '. ./APKBUILD' 'subpackages=linux-rockpi4-doc' > "$APKBUILD"
+abuild-keygen -anq
+mkdir "$REPODEST/keys"
+cp "$HOME"/.abuild/*.rsa.pub "$REPODEST/keys/"
+cp "$REPODEST"/keys/*.rsa.pub /etc/apk/keys/
+abuild -d -K rootpkg index
+cd "$REPODEST/rockpi4/aarch64"
+apk verify ./*.apk
+apk --arch aarch64 --repositories-file /dev/null --repository "$REPODEST/rockpi4" --no-network search -x linux-rockpi4 | grep '^linux-rockpi4-'
+[ ! -e "$pkgbasedir/linux-rockpi4/usr/share/doc" ]
+[ -s "$pkgbasedir/linux-rockpi4/boot/dtbs-rockpi4/rockchip/rk3399-rock-pi-4b-plus.dtb" ]
+[ -s "$pkgbasedir/linux-rockpi4/boot/vmlinuz-rockpi4" ]
+[ -d "$pkgbasedir/linux-rockpi4/lib/modules/$release" ]
+ccache -s

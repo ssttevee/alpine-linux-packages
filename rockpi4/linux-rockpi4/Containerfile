@@ -1,0 +1,5 @@
+FROM alpine:3.24
+RUN apk add --no-cache alpine-sdk clang llvm lld ccache perl gmp-dev mpc1-dev mpfr-dev elfutils-dev bash flex bison zstd sed installkernel bc linux-headers openssl-dev mawk diffutils elfutils findutils pahole python3 bpftool cpio xz kmod coreutils && adduser -D -u 10000 builder && addgroup builder abuild && mkdir /work && chown builder /work
+USER builder
+WORKDIR /work
+ENV ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-alpine-linux-musl- CC=clang CHOST=aarch64-alpine-linux-musl MAKEFLAGS=-j10 JOBS=10 CCACHE_DIR=/work/ccache CCACHE_MAXSIZE=15G REPODEST=/work/packages SRCDEST=/work/distfiles
