@@ -13,7 +13,7 @@ sh test.sh "$work/linux-rockpi4"
 
 The generator reads `main/linux-lts` via `git archive`, not the checkout. Use a new output directory outside aports each time. Only the generated directory is an aport. It sets `FLAVOR=rockpi4` before Alpine selects packages, restricts `arch` to aarch64 and appends the new checksum last to match source order. Alpine's version, release, patches, firmware dependencies and packaging functions remain in place. No provider override or replacement of `linux-lts` is needed.
 
-`rockpi4.config` promotes drivers needed before the diskless modloop is available. The fragment accepts built-ins (`CONFIG_NAME=y`) only. Existing settings are replaced in place and missing settings and comments appended in fragment order. At the pinned revision this reproduces the image project's `0001-linux-lts-build-in-RK3399-board-drivers.patch` config byte for byte, without audio changes. The test pins that digest and package metadata; review both before updating the baseline.
+`rockpi4.config` accepts built-ins (`=y`) and modules (`=m`), not disables. It extends the image project's original 29 built-ins with the ES8316 and audio graph drivers as modules. The test pins the baseline digest separately from the audio additions. The boot profile must still include and load `pl330` early for I²S DMA. Keep experimental APKs in separate local repositories: the control and candidate share upstream version metadata and are not interchangeable. Bump the release before publishing any replacement.
 
 ## Offline x86_64 → ARM64 development build
 

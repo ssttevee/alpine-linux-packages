@@ -25,8 +25,8 @@ def merge(base, fragment):
             lines.append(line)
             continue
         key = line.partition('=')[0]
-        if not re.fullmatch(r'CONFIG_\w+=y', line) or key in seen:
-            raise SystemExit(f'Invalid or duplicate built-in: {line}')
+        if not re.fullmatch(r'CONFIG_\w+=[ym]', line) or key in seen:
+            raise SystemExit(f'Invalid or duplicate selection: {line}')
         seen.add(key)
         if key in positions:
             lines[positions[key]] = line
