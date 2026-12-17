@@ -17,12 +17,12 @@ makedepends="
 	cmake
 	libjpeg-turbo-dev
 	libpng-dev
-	py3-ninja
 	py3-setuptools
 	py3-typing-extensions
 	py3-torch-dev
 	python3-dev
 	pythonispython3
+	samurai
 	"
 checkdepends=""
 install=""

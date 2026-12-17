@@ -12,7 +12,11 @@ arch="all"
 license="Apache 2.0"
 depends="python3"
 checkdepends="python3-dev"
-makedepends="cmake py3-setuptools py3-scikit-build"
+makedepends="
+	cmake
+	py3-setuptools
+	py3-scikit-build
+	"
 source="https://files.pythonhosted.org/packages/c6/3e/f14cc8da437224acea3bdb9a82bc9c128638211ca08ac029ed5c8716b7e9/ninja-1.10.2.4.tar.gz"
 builddir="$srcdir/$_pkgreal-$pkgver"
 
