@@ -13,7 +13,8 @@ steps:
   - id: pull packages
     name: alpine:${_ALPINE_VERSION}
     script: |
-      set -ex
+      # Do not trace the credential-bearing MC_HOST_r2 assignment.
+      set -e
 
       apk add minio-client
 
