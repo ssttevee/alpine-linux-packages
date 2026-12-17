@@ -2,6 +2,8 @@
 
 Build U-Boot v2026.07 and TF-A v2.13.0 from the commits used by the working image. The target is aarch64 even though abuild sees an opaque blob. Install only `/usr/share/u-boot/rock-pi-4-rk3399/u-boot-rockchip.bin`; no hooks update live media. The image builder must place the blob at sector 64 (512-byte sectors), with the first partition at sector 32768 or later. The FIT begins at absolute sector 16384. U-Boot keeps the upstream 4A control DT and points Linux to the external 4B+ DTB.
 
+Revision 1 changes the compiled default boot command: prefer `/boot/rockpi4.scr` on microSD (mmc 1:1), then eMMC (mmc 0:1); use standard bootflow only when neither script is found. A previously saved environment can override this default. The SD card is a trusted boot device, not a secure-boot boundary. On an older loader interrupt autoboot and use `setenv devtype mmc`, `setenv devnum 1`, `setenv distro_bootpart 1`, then `load mmc 1:1 ${scriptaddr} /boot/rockpi4.scr && source ${scriptaddr}`. Do not save these temporary settings.
+
 Local offline build after fetching the two sources (Bash, Docker, curl). Use a new result directory; only the development public key and signed repository leave the container.
 
 ```bash

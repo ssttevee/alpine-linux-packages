@@ -1,6 +1,8 @@
 pkgname=u-boot-rockpi4
 pkgver=2026.07
-pkgrel=0
+pkgrel=1
+# Prefer the board-specific SD script. Only try legacy boot if neither has it.
+_bootcmd='setenv devnum; if test -e mmc 1:1 /boot/rockpi4.scr; then setenv devnum 1; elif test -e mmc 0:1 /boot/rockpi4.scr; then setenv devnum 0; fi; if test x${devnum} != x; then setenv devtype mmc; setenv distro_bootpart 1; if load mmc ${devnum}:1 ${scriptaddr} /boot/rockpi4.scr; then source ${scriptaddr}; fi; else bootflow scan -lb; fi'
 pkgdesc="SD/eMMC bootloader for Radxa ROCK Pi 4B+ (U-Boot and TF-A)"
 url="https://docs.u-boot.org/en/latest/board/rockchip/rockchip.html"
 arch="aarch64"
@@ -28,13 +30,16 @@ build() {
 		scripts/config --file .config --set-str "CONFIG_$key" "$_control"
 	done
 	scripts/config --file .config --set-str CONFIG_DEFAULT_FDT_FILE "$_linux"
+	scripts/config --file .config --set-str CONFIG_BOOTCOMMAND "$_bootcmd"
 	make olddefconfig
 	make BL31="$tfa/build/rk3399/release/bl31/bl31.elf"
 }
 
 check() {
 	local key blob=u-boot-rockchip.bin fit_offset=$(( (16384 - 64) * 512 ))
-	for key in TPL SPL_LOAD_FIT CMD_TFTPBOOT CMD_DHCP CMD_CRC32 CMD_BOOTI CMD_USB_MASS_STORAGE CMD_UNZIP; do
+	grep -Fxq "CONFIG_BOOTCOMMAND=\"$_bootcmd\"" .config
+	grep -aFq "bootcmd=$_bootcmd" u-boot.bin
+	for key in HUSH_PARSER CMD_MMC CMD_FS_GENERIC CMD_SOURCE LEGACY_IMAGE_FORMAT CMD_BOOTEFI_BINARY TPL SPL_LOAD_FIT CMD_TFTPBOOT CMD_DHCP CMD_CRC32 CMD_BOOTI CMD_USB_MASS_STORAGE CMD_UNZIP; do
 		grep -Fxq "CONFIG_$key=y" .config || return 1
 	done
 	grep -Fxq 'CONFIG_BAUDRATE=1500000' .config
