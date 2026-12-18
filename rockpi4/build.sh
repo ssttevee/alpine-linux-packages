@@ -63,10 +63,35 @@ prepare_kernel() {
         ' sh "$rev" "$kernel_version" "$branch"
 }
 
-kernel() {
-    docker run --rm --network none -v "$volume:/work" "${trust[@]}" "$image" sh -ec '
+check_cache() {
+    local name=${ROCKPI4_CCACHE_VOLUME-}
+    [[ -n $name ]] || return 0
+    [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ && $name != "$volume" &&
+       $(docker volume inspect --format '{{.Driver}}:{{len .Options}}:{{index .Labels "rockpi4.ccache"}}' "$name") == local:0:trusted-v1 ]] || {
+        echo 'Expected a dedicated trusted ccache volume (see CACHE.md)' >&2
+        return 2
+    }
+}
+
+compile_kernel() {
+    local cache_args=()
+    if [[ -n ${ROCKPI4_CCACHE_VOLUME-} ]]; then
+        check_cache || return 2
+        cache_args=(-v "$ROCKPI4_CCACHE_VOLUME:/ccache" -e USE_CCACHE=1
+            -e "CCACHE_NAMESPACE=rockpi4-aarch64-${KERNEL_TRACK-lts}-$image")
+    fi
+    docker run --rm --network none --hostname rockpi4-builder -v "$volume:/work" \
+        "${cache_args[@]}" "$image" sh -ec '
         export SOURCE_DATE_EPOCH=$(cat epoch)
-        sh cross-build.sh >&2
+        sh cross-build.sh compile-only
+    ' >&2
+}
+
+kernel() {
+    compile_kernel
+    docker run --rm --network none --hostname rockpi4-builder -v "$volume:/work" "${trust[@]}" "$image" sh -ec '
+        export SOURCE_DATE_EPOCH=$(cat epoch)
+        sh cross-build.sh finish >&2
         cd output
         mkdir aarch64
         mv "rockpi4/aarch64/linux-rockpi4-$1.apk" aarch64/
@@ -96,6 +121,7 @@ main() {
     if [[ $# != 1 || -z $1 || $1 == -* ]]; then echo 'Usage: bash build.sh NEW-OUTPUT-DIR | --check [VERSION]' >&2; exit 2; fi
     out=$1
     [[ ! -e $out && ! -L $out ]] || { echo "Already exists: $out" >&2; exit 2; }
+    check_cache
     resolve_release ${ALPINE_VERSION+"$ALPINE_VERSION"}
     mkdir -- "$out"
     mkdir -- "$out"/{keys,aarch64}
