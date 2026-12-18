@@ -1,6 +1,6 @@
 pkgname=u-boot-rockpi4
 pkgver=2026.07
-pkgrel=1
+pkgrel=2
 # Prefer the board-specific SD script. Only try legacy boot if neither has it.
 _bootcmd='setenv devnum; if test -e mmc 1:1 /boot/rockpi4.scr; then setenv devnum 1; elif test -e mmc 0:1 /boot/rockpi4.scr; then setenv devnum 0; fi; if test x${devnum} != x; then setenv devtype mmc; setenv distro_bootpart 1; if load mmc ${devnum}:1 ${scriptaddr} /boot/rockpi4.scr; then source ${scriptaddr}; fi; else bootflow scan -lb; fi'
 pkgdesc="SD/eMMC bootloader for Radxa ROCK Pi 4B+ (U-Boot and TF-A)"
@@ -16,8 +16,8 @@ source="u-boot-$pkgver.tar.gz::https://codeload.github.com/u-boot/u-boot/tar.gz/
 	trusted-firmware-a-$_tfaver.tar.gz::https://codeload.github.com/TrustedFirmware-A/trusted-firmware-a/tar.gz/$_tfa"
 builddir="$srcdir/u-boot-$_uboot"
 _board=rock-pi-4-rk3399
-_control=rockchip/rk3399-rock-pi-4a
-_linux=rockchip/rk3399-rock-pi-4b-plus.dtb
+_control=rockchip/rk3399-rock-pi-4b-plus
+_linux=$_control.dtb
 
 build() {
 	local tfa="$srcdir/trusted-firmware-a-$_tfa" key
@@ -25,12 +25,27 @@ build() {
 	export CROSS_COMPILE=aarch64-none-elf-
 	make -C "$tfa" PLAT=rk3399 CROSS_COMPILE="$CROSS_COMPILE" bl31
 	make "${_board}_defconfig"
-	# SPL and U-Boot use the proven 4A control DT; Linux gets its own 4B+ DT.
+	# The upstream 4B+ lacks a U-Boot include and the 4A's SPI NOR node.
+	# Keep the shared LPDDR4/eMMC settings and boot-phase tags, including SPI.
+	cat > "arch/arm/dts/${_control##*/}-u-boot.dtsi" <<-'EOF'
+	#include "rk3399-rock-pi-4a-u-boot.dtsi"
+	&spi1 {
+		status = "okay";
+		flash@0 {
+			compatible = "jedec,spi-nor";
+			reg = <0>;
+			spi-max-frequency = <108000000>;
+		};
+	};
+	EOF
 	for key in DEFAULT_DEVICE_TREE OF_LIST SPL_OF_LIST; do
 		scripts/config --file .config --set-str "CONFIG_$key" "$_control"
 	done
 	scripts/config --file .config --set-str CONFIG_DEFAULT_FDT_FILE "$_linux"
 	scripts/config --file .config --set-str CONFIG_BOOTCOMMAND "$_bootcmd"
+	# Start from compiled defaults without reading or writing either medium.
+	scripts/config --file .config --disable ENV_IS_IN_MMC --enable ENV_IS_NOWHERE \
+		--disable CMD_SAVEENV --disable EFI_VARIABLE_FILE_STORE --enable EFI_VARIABLE_NO_STORE
 	make olddefconfig
 	make BL31="$tfa/build/rk3399/release/bl31/bl31.elf"
 }
@@ -45,7 +60,37 @@ check() {
 	grep -Fxq 'CONFIG_BAUDRATE=1500000' .config
 	grep -Fxq 'CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x4000' .config
 	grep -Fxq "CONFIG_DEFAULT_FDT_FILE=\"$_linux\"" .config
-	test "$(fdtget u-boot.dtb / model)" = 'Radxa ROCK Pi 4A'
+	local dt dram
+	for dt in tpl/u-boot-tpl.dtb spl/u-boot-spl.dtb u-boot.dtb; do
+		test "$(fdtget "$dt" / model)" = 'Radxa ROCK Pi 4B+' || return 1
+		# Pin the LPDDR4-100 cells from the working loader, including TPL.
+		dram=$(fdtget -t x "$dt" /memory-controller rockchip,sdram-params | sha256sum)
+		test "${dram%% *}" = 304b85fb2cb2b495ae9e90b5b6162f31ac1cb06cf2c65a6fe90ae740340e4511 || return 1
+	done
+	for dt in spl/u-boot-spl.dtb u-boot.dtb; do
+		test "$(fdtget "$dt" /chosen u-boot,spl-boot-order)" = 'same-as-spl /mmc@fe330000 /mmc@fe320000' || return 1
+		test "$(fdtget "$dt" /aliases mmc0)" = /mmc@fe330000 || return 1
+		test "$(fdtget "$dt" /aliases mmc1)" = /mmc@fe320000 || return 1
+		fdtget "$dt" /mmc@fe330000 mmc-hs200-1_8v >/dev/null || return 1
+		test "$(fdtget "$dt" /spi@ff1d0000/flash@0 compatible)" = jedec,spi-nor || return 1
+	done
+	test "$(fdtget u-boot.dtb /aliases mmc2)" = /mmc@fe310000
+	test "$(fdtget u-boot.dtb /regulator-vdd-log regulator-init-microvolt)" = 950000
+	test "$(fdtget u-boot.itb /configurations/config-1 fdt)" = fdt-1
+	tools/dumpimage -T flat_dt -p 6 -o fit-control.dtb u-boot.itb
+	cmp u-boot.dtb fit-control.dtb
+	for key in ENV_IS_NOWHERE EFI_VARIABLE_NO_STORE ENV_SUPPORT CMD_RUN MISC_INIT_R ROCKCHIP_EFUSE HASH SHA256 GMAC_ROCKCHIP; do
+		grep -Fxq "CONFIG_$key=y" .config || return 1
+	done
+	if grep -E '^CONFIG_(ENV_IS_IN_.*|CMD_SAVEENV|EFI_VARIABLE_.*_STORE)=y$' .config | grep -v '^CONFIG_EFI_VARIABLE_NO_STORE='; then return 1; fi
+	aarch64-none-elf-nm u-boot > check-symbols
+	for key in _u_boot_list_2_cmd_2_setenv _u_boot_list_2_cmd_2_printenv rockchip_cpuid_from_efuse rockchip_setup_macaddr; do
+		grep -q " $key\$" check-symbols || return 1
+	done
+	if grep -E ' (env_mmc_.*|.*_cmd_2_saveenv|efi_var_(from|to)_storage)$' check-symbols; then return 1; fi
+	for key in DEFAULT_DEVICE_TREE OF_LIST SPL_OF_LIST; do
+		grep -Fxq "CONFIG_$key=\"${_linux%.dtb}\"" .config || return 1
+	done
 	test "$(fdtget u-boot.itb /configurations/config-1 firmware)" = atf-1
 	test -s idbloader.img && test -s u-boot.itb || return 1
 	test "$(stat -c %s "$blob")" -le "$(( (32768 - 64) * 512 ))"

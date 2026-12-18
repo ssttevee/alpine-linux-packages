@@ -32,7 +32,7 @@ loader() {
             tar xf -; mkdir -p rockpi4/u-boot-rockpi4 distfiles
             mv APKBUILD rockpi4/u-boot-rockpi4/
             sh test.sh >&2
-            '"$export_apk" sh u-boot-rockpi4-2026.07-r1 |
+            '"$export_apk" sh u-boot-rockpi4-2026.07-r2 |
         tar --keep-old-files -C "$out" -xf -
 }
 

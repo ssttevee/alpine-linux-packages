@@ -15,7 +15,7 @@ keys/       # three disposable signers' public keys, original filenames
 aarch64/
   linux-rockpi4-6.18.68-r0.apk
   rockpi4b-plus-firmware-1.0.0-r1.apk
-  u-boot-rockpi4-2026.07-r1.apk
+  u-boot-rockpi4-2026.07-r2.apk
 ```
 
 Keep these together as input to a separate image builder. The script verifies signatures against the exported keys, but they establish no external trust. It exports no private keys, repository index, kernel headers, docs, disk image or installer. Discard partial output on failure. Containers are disposable; the exit trap removes the kernel volume, which can contain module signing material. After a forced shutdown, remove any leftover build volume before sharing Docker storage. Check redistribution rights for the proprietary Ampak firmware before distributing any package or image.

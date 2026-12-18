@@ -15,6 +15,6 @@ check_export 2
 touch "$out/keys/unexpected.rsa"
 if check_export 2; then echo 'accepted unexpected key file' >&2; exit 1; fi
 rm "$out/keys/unexpected.rsa"
-[[ -s $out/aarch64/u-boot-rockpi4-2026.07-r1.apk ]]
+[[ -s $out/aarch64/u-boot-rockpi4-2026.07-r2.apk ]]
 [[ -s $out/aarch64/rockpi4b-plus-firmware-1.0.0-r1.apk ]]
 prepare_kernel
