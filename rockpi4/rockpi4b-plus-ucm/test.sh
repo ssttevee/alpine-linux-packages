@@ -23,6 +23,7 @@ port=/home/builder/rockpi4/$pkg
 mkdir -p "$port"
 cp /APKBUILD /ROCKPi4.conf /HiFi.conf "$port/"
 chown -R builder /home/builder/rockpi4
+export ABUILD_USERDIR=/home/builder/.abuild REPODEST=/home/builder/packages
 su builder -c 'abuild-keygen -anq'
 cp /home/builder/.abuild/*.pub /etc/apk/keys/
 cd "$port"

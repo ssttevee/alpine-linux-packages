@@ -1,4 +1,4 @@
-# ROCK Pi 4B Plus firmware (Alpine 3.24)
+# ROCK Pi 4B Plus firmware (Alpine 3.24 and 3.25)
 
 The APK adds two relative Wi-Fi aliases and the board-specific Ampak patch under `/lib/firmware/brcm`, alongside Alpine's firmware. The generic Bluetooth fallback is not the working board patch. Check redistribution rights for the proprietary HCD before publishing.
 

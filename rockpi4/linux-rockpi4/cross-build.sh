@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run in the disposable x86_64 Alpine builder, not on the Docker host.
 set -eu
+export ABUILD_USERDIR="$HOME/.abuild"
 cd /work/rockpi4/linux-rockpi4
 [ "$(uname -m)" = x86_64 ] && [ "$(abuild -A)" = aarch64 ] || exit 1
 export CBUILDROOT=/work/sysroot
@@ -34,7 +35,7 @@ export APKBUILD=$PWD/runtime.APKBUILD
 printf '%s\n' '. ./APKBUILD' 'subpackages=linux-rockpi4-doc' > "$APKBUILD"
 abuild-keygen -anq
 mkdir "$REPODEST/keys"
-cp "$HOME"/.abuild/*.rsa.pub "$REPODEST/keys/"
+cp "$ABUILD_USERDIR"/*.rsa.pub "$REPODEST/keys/"
 cp "$REPODEST"/keys/*.rsa.pub /etc/apk/keys/
 abuild -d -K rootpkg index
 cd "$REPODEST/rockpi4/aarch64"

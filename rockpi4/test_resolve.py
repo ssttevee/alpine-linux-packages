@@ -1,6 +1,7 @@
 import copy
 import json
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import resolve
@@ -15,10 +16,35 @@ class Resolution(unittest.TestCase):
     def test_match(self):
         self.assertEqual(resolve.check(self.lock['version'], self.records, self.lock), self.lock)
 
+    def test_stable_selection(self):
+        self.assertEqual(self.lock['version'], '3.24.4')
+        with patch.object(resolve, 'query', return_value=self.records) as query:
+            self.assertEqual(resolve.resolve(None, 'lts'), self.lock)
+            query.assert_called_once_with('3.24')
+        stable = json.loads(resolve.STABLE['3.25'].read_text())
+        records = [dict(name=name, arch='aarch64', **stable[name])
+                   for name in ('alpine-release', 'linux-lts')]
+        with patch.object(resolve, 'query', return_value=records) as query:
+            selected = resolve.resolve('3.25.1', 'lts')
+            self.assertEqual(selected, stable)
+            self.assertEqual(selected['linux-lts']['version'], '7.3.9-r0')
+            query.assert_called_once_with('3.25')
+            records[1]['version'] = '7.3.9-r1'
+            with self.assertRaisesRegex(ValueError, 'drift'):
+                resolve.resolve('3.25.1', 'lts')
+        with patch.object(resolve, 'query') as query:
+            for version, track in [('3.25.1', 'current'), ('3.25.0', 'lts'), ('3.26.0', 'lts')]:
+                with self.assertRaises(ValueError):
+                    resolve.resolve(version, track)
+            query.assert_not_called()
+
     def test_current_track(self):
         current = json.loads(resolve.CURRENT.read_text())
         row = dict(name='linux-lts', arch='aarch64', **current['linux-lts'])
         selected = resolve.select_current(self.lock, [row], current)
+        with patch.object(resolve, 'query', side_effect=[self.records, [row]]) as query:
+            self.assertEqual(resolve.resolve(None, 'current'), dict(selected, kernel_source='edge/main'))
+            query.assert_called_with('3.24', edge=True)
         self.assertEqual(selected['linux-lts'], current['linux-lts'])
         self.assertEqual(selected['alpine-release'], self.lock['alpine-release'])
         self.assertEqual(selected['branch'], '3.24')

@@ -8,6 +8,8 @@ As in revision 1, prefer `/boot/rockpi4.scr` on microSD (mmc 1:1), then eMMC (mm
 
 Revision 2 ignores rather than erases saved MMC environments and EFI variable files. `setenv`, `printenv` and `run` still work in RAM; `saveenv` and `env save` are unavailable. EFI boot entries and boot order changes do not persist across resets. The Rockchip eFuse-based MAC generation remains enabled; a previously saved custom MAC will no longer override it. This is not write protection: scripts and interactive commands can still modify storage.
 
+The 3.25 builder uses Alpine's `dtc` and `py3-libfdt` via U-Boot's external DTC option because SWIG 4.5 cannot compile the bundled Python bindings. The 3.24 builder still uses U-Boot's bundled tools. Neither path changes the pinned U-Boot or TF-A sources.
+
 Local offline build after fetching the two sources (Bash, Docker, curl). Use a new result directory; only the development public key and signed repository leave the container.
 
 ```bash

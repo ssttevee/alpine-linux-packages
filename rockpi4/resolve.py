@@ -7,6 +7,7 @@ from pathlib import Path
 
 LOCK = Path(__file__).with_name('alpine.lock.json')
 CURRENT = LOCK.with_name('current.lock.json')
+STABLE = {'3.24': LOCK, '3.25': LOCK.with_name('alpine-3.25.lock.json')}
 
 
 def branch(version):
@@ -56,6 +57,30 @@ def check(version, records, lock):
     return result
 
 
+def resolve(version, kernel):
+    series = '3.24' if version is None else branch(version)
+    if series not in STABLE:
+        raise ValueError('unreviewed Alpine branch; review --candidate first')
+    lock = json.loads(STABLE[series].read_text())
+    if not isinstance(lock, dict):
+        raise ValueError('invalid lock')
+    if version is not None and version != lock['version']:
+        raise ValueError('requested version differs from lock; review --candidate first')
+    version = lock['version']
+    if branch(version) != series:
+        raise ValueError('lock does not match Alpine branch')
+    if kernel == 'current' and series != '3.24':
+        raise ValueError('current kernel not qualified for this Alpine release')
+    resolved = check(version, query(series), lock)
+    if kernel == 'current':
+        current = json.loads(CURRENT.read_text())
+        if current['version'] != version:
+            raise ValueError('current kernel not qualified for this Alpine release')
+        resolved = select_current(resolved, query(series, edge=True), current)
+        resolved['kernel_source'] = 'edge/main'
+    return resolved
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version', nargs='?')
@@ -71,19 +96,9 @@ def main():
                 parser.error('--candidate updates the stable lock only')
             if not args.version:
                 parser.error('--candidate requires a version')
-            lock = None
+            resolved = check(version, query(branch(version)), None)
         else:
-            lock = json.loads(LOCK.read_text())
-            if not isinstance(lock, dict):
-                raise ValueError('invalid lock')
-            if args.version is not None and args.version != lock['version']:
-                raise ValueError('requested version differs from lock; review --candidate first')
-            version = lock['version']
-        resolved = check(version, query(branch(version)), lock)
-        if args.kernel == 'current':
-            resolved = select_current(resolved, query(resolved['branch'], edge=True),
-                                      json.loads(CURRENT.read_text()))
-            resolved['kernel_source'] = 'edge/main'
+            resolved = resolve(version, args.kernel)
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     if args.build_fields:
