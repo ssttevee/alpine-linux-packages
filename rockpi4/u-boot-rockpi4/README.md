@@ -8,12 +8,12 @@ Local offline build after fetching the two sources (Bash, Docker, curl). Use a n
 
 ```bash
 set -eo pipefail
-docker build -t local/rocklab-uboot:3.24 - < Containerfile
+docker build -t rockpi4-uboot-builder:3.24 - < Containerfile
 work=$(mktemp -d)
 mkdir "$work/distfiles" "$work/result"
 (. ./APKBUILD; curl -fsSL "https://codeload.github.com/u-boot/u-boot/tar.gz/$_uboot" -o "$work/distfiles/u-boot-$pkgver.tar.gz"; curl -fsSL "https://codeload.github.com/TrustedFirmware-A/trusted-firmware-a/tar.gz/$_tfa" -o "$work/distfiles/trusted-firmware-a-$_tfaver.tar.gz")
 tar cf - APKBUILD test.sh -C "$work" distfiles | docker run --rm -i --cpus=8 --network none \
-  --tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755 local/rocklab-uboot:3.24 sh -ec '
+  --tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755 rockpi4-uboot-builder:3.24 sh -ec '
   tar xf -; mkdir -p rockpi4/u-boot-rockpi4; mv APKBUILD rockpi4/u-boot-rockpi4/
   sh test.sh >&2
   mkdir keys; cp .abuild/*.rsa.pub keys/; tar cf - packages keys
