@@ -20,6 +20,17 @@ aarch64/
 
 Keep these together as input to a separate image builder. The script verifies signatures against the exported keys, but they establish no external trust. It exports no private keys, repository index, kernel headers, docs, disk image or installer. Discard partial output on failure. Containers are disposable; the exit trap removes the kernel volume, which can contain module signing material. After a forced shutdown, remove any leftover build volume before sharing Docker storage. Check redistribution rights for the proprietary Ampak firmware before distributing any package or image.
 
+## Optional current kernel
+
+`KERNEL_TRACK=lts` (default) uses Alpine 3.24's 6.18.68 recipe. For RK3399 HEVC decoding, opt into the separately pinned `current` recipe, 7.3.9. Only the kernel recipe comes from edge; the toolchain container, firmware, U-Boot and image userspace stay on Alpine 3.24. The package name `linux-lts` in edge does not imply upstream longterm support. Both use the same board configuration, without extra board kernel patches.
+
+```bash
+KERNEL_TRACK=current bash rockpi4/build.sh --check 3.24.4
+KERNEL_TRACK=current bash rockpi4/build.sh "$PWD/board-current"
+```
+
+Use a separate input directory and output checkout per track. The image filename does not distinguish kernel versions; compare `kernel_release` in the manifest. Both signed indexes must match their locks for `current`; review `current.lock.json` and the kernel recipe test baseline separately when edge advances. `--candidate` proposes only the stable lock. The 7.3.9 network trial verified HEVC and silent analog/HDMI PCM on one boot, not standalone installation. Both tracks have shown Bluetooth reset timeouts after idle.
+
 ## Release selection
 
 Omit `ALPINE_VERSION` to use the reviewed [lock](alpine.lock.json). When supplied it must match exactly. Before creating output, the build queries only the live `vMAJOR.MINOR/main` aarch64 repository using `apk` with Alpine's aarch64 keys, no cached index and no installed packages. Missing, ambiguous, unauthenticated or changed release/kernel records stop the build. The branch selects both builder bases, verification and distfiles. Only the two signed package records are locked, not the entire repository or Docker images. U-Boot and TF-A remain independently pinned in their APKBUILD.

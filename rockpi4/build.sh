@@ -6,7 +6,7 @@ trust=(--tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755)
 
 resolve_release() {
     local fields
-    fields=$(python3 "$here/resolve.py" --build-fields -- "$@") || return 1
+    fields=$(python3 "$here/resolve.py" --kernel="${KERNEL_TRACK-lts}" --build-fields -- "$@") || return 1
     read -r branch kernel_version rev <<< "$fields"
     [[ -n $branch && -n $kernel_version && -n $rev ]]
 }
@@ -91,7 +91,7 @@ check_export() (
 main() {
     if [[ ${1-} == --check ]]; then
         shift
-        exec python3 "$here/resolve.py" -- ${ALPINE_VERSION+"$ALPINE_VERSION"} "$@"
+        exec python3 "$here/resolve.py" --kernel="${KERNEL_TRACK-lts}" -- ${ALPINE_VERSION+"$ALPINE_VERSION"} "$@"
     fi
     if [[ $# != 1 || -z $1 || $1 == -* ]]; then echo 'Usage: bash build.sh NEW-OUTPUT-DIR | --check [VERSION]' >&2; exit 2; fi
     out=$1

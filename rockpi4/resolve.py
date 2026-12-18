@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 LOCK = Path(__file__).with_name('alpine.lock.json')
+CURRENT = LOCK.with_name('current.lock.json')
 
 
 def branch(version):
@@ -14,14 +15,26 @@ def branch(version):
     return version.rsplit('.', 1)[0]
 
 
-def query(series):
+def query(series, *, edge=False):
+    repo = 'edge' if edge else f'v{series}'
+    packages = ['linux-lts'] if edge else ['alpine-release', 'linux-lts']
     # apk verifies and reads the same index. Never include the builder's installed DB.
     return json.loads(subprocess.check_output([
         'docker', 'run', '--rm', f'alpine:{series}', 'apk', '--arch', 'aarch64',
         '--keys-dir', '/usr/share/apk/keys/aarch64', '--repositories-file', '/dev/null',
-        '-X', f'https://dl-cdn.alpinelinux.org/alpine/v{series}/main', '--no-cache',
+        '-X', f'https://dl-cdn.alpinelinux.org/alpine/{repo}/main', '--no-cache',
         'query', '--from=repositories', '--all-matches', '--format', 'json',
-        '--fields', 'name,version,arch,commit', 'alpine-release', 'linux-lts']))
+        '--fields', 'name,version,arch,commit', *packages]))
+
+
+def select_current(stable, records, lock):
+    if not isinstance(lock, dict) or stable['version'] != lock['version']:
+        raise ValueError('current kernel not qualified for this Alpine release')
+    if len(records) != 1 or records[0]['name'] != 'linux-lts':
+        raise ValueError('expected one edge kernel')
+    release = dict(name='alpine-release', arch=stable['arch'], **stable['alpine-release'])
+    return check(stable['version'], [release, *records],
+                 dict(stable, **{'linux-lts': lock['linux-lts']}))
 
 
 def check(version, records, lock):
@@ -46,6 +59,7 @@ def check(version, records, lock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version', nargs='?')
+    parser.add_argument('--kernel', choices=('lts', 'current'), default='lts')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--candidate', action='store_true', help='print proposed lock without comparing')
     modes.add_argument('--build-fields', action='store_true', help=argparse.SUPPRESS)
@@ -53,6 +67,8 @@ def main():
     try:
         version = args.version
         if args.candidate:
+            if args.kernel != 'lts':
+                parser.error('--candidate updates the stable lock only')
             if not args.version:
                 parser.error('--candidate requires a version')
             lock = None
@@ -64,6 +80,10 @@ def main():
                 raise ValueError('requested version differs from lock; review --candidate first')
             version = lock['version']
         resolved = check(version, query(branch(version)), lock)
+        if args.kernel == 'current':
+            resolved = select_current(resolved, query(resolved['branch'], edge=True),
+                                      json.loads(CURRENT.read_text()))
+            resolved['kernel_source'] = 'edge/main'
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     if args.build_fields:

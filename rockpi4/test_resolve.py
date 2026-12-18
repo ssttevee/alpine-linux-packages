@@ -15,6 +15,20 @@ class Resolution(unittest.TestCase):
     def test_match(self):
         self.assertEqual(resolve.check(self.lock['version'], self.records, self.lock), self.lock)
 
+    def test_current_track(self):
+        current = json.loads(resolve.CURRENT.read_text())
+        row = dict(name='linux-lts', arch='aarch64', **current['linux-lts'])
+        selected = resolve.select_current(self.lock, [row], current)
+        self.assertEqual(selected['linux-lts'], current['linux-lts'])
+        self.assertEqual(selected['alpine-release'], self.lock['alpine-release'])
+        self.assertEqual(selected['branch'], '3.24')
+        self.assertNotEqual(selected['linux-lts'], self.lock['linux-lts'])
+        for bad in ([], [row, row], [dict(row, commit='a'*40)], [dict(row, arch='x86_64')]):
+            with self.assertRaises(ValueError):
+                resolve.select_current(self.lock, bad, current)
+        with self.assertRaises(ValueError):
+            resolve.select_current(dict(self.lock, version='3.25.0'), [row], current)
+
     def test_invalid_version(self):
         for version in ('', 'edge', '3.24', '3.24.4\n', 'v3.24.4', '3.24.04'):
             with self.assertRaises(ValueError):
