@@ -4,6 +4,13 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 volume=
 trust=(--tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755)
 
+resolve_release() {
+    local fields
+    fields=$(python3 "$here/resolve.py" --build-fields -- "$@") || return 1
+    read -r branch kernel_version rev <<< "$fields"
+    [[ -n $branch && -n $kernel_version && -n $rev ]]
+}
+
 cleanup() {
     if [[ -n $volume ]]; then docker volume rm "$volume" >&2; fi
 }
@@ -16,7 +23,7 @@ tar cf - keys aarch64'
 
 firmware() {
     tar -C "$here/rockpi4b-plus-firmware" -cf - APKBUILD test.sh |
-        docker run --rm -i alpine:3.24 sh -ec '
+        docker run --rm -i "alpine:$branch" sh -ec '
             mkdir /test; cd /test; tar xf -
             sh test.sh >&2
             HOME=/home/builder
@@ -26,7 +33,7 @@ firmware() {
 
 loader() {
     local image
-    image=$(docker build -q - < "$here/u-boot-rockpi4/Containerfile")
+    image=$(docker build --build-arg "ALPINE_BRANCH=$branch" -q - < "$here/u-boot-rockpi4/Containerfile")
     tar -C "$here/u-boot-rockpi4" -cf - APKBUILD test.sh |
         docker run --rm -i "${trust[@]}" "$image" sh -ec '
             tar xf -; mkdir -p rockpi4/u-boot-rockpi4 distfiles
@@ -37,8 +44,7 @@ loader() {
 }
 
 prepare_kernel() {
-    local rev=7a743fa4d6c109024cf7238a82de6cdea06783ac
-    image=$(docker build -q - < "$here/linux-rockpi4/Containerfile")
+    image=$(docker build --build-arg "ALPINE_BRANCH=$branch" -q - < "$here/linux-rockpi4/Containerfile")
     volume=$(docker volume create)
     tar -C "$here/linux-rockpi4" -cf - generate.py rockpi4.config test.sh cross-build.sh |
         docker run --rm -i -v "$volume:/work" "$image" sh -ec '
@@ -49,12 +55,12 @@ prepare_kernel() {
             test "$(git -C aports rev-parse FETCH_HEAD)" = "$1"
             git -C aports show -s --format=%ct "$1" > epoch
             python3 generate.py aports "$1" rockpi4/linux-rockpi4
-            sh test.sh rockpi4/linux-rockpi4 6.18.68-r0
+            sh test.sh rockpi4/linux-rockpi4 "$2"
             cd rockpi4/linux-rockpi4
             # abuild tries the Alpine mirror first, then the original kernel.org URL.
-            export DISTFILES_MIRROR=https://distfiles.alpinelinux.org/distfiles/v3.24
+            export DISTFILES_MIRROR=https://distfiles.alpinelinux.org/distfiles/v$3
             abuild -d validate fetch
-        ' sh "$rev"
+        ' sh "$rev" "$kernel_version" "$branch"
 }
 
 kernel() {
@@ -63,9 +69,9 @@ kernel() {
         sh cross-build.sh >&2
         cd output
         mkdir aarch64
-        mv rockpi4/aarch64/linux-rockpi4-6.18.68-r0.apk aarch64/
+        mv "rockpi4/aarch64/linux-rockpi4-$1.apk" aarch64/
         tar cf - keys aarch64
-    ' | tar --keep-old-files -C "$out" -xf -
+    ' sh "$kernel_version" | tar --keep-old-files -C "$out" -xf -
 }
 
 check_export() (
@@ -78,13 +84,19 @@ check_export() (
         [[ -f $file && ! -L $file && -s $file ]] || return 1
     done
     tar -C "$out" -cf - keys aarch64 |
-        docker run --rm -i --network none alpine:3.24 sh -ec '
+        docker run --rm -i --network none "alpine:$branch" sh -ec '
             tar xf -; apk --keys-dir /keys verify /aarch64/*.apk'
 )
 
 main() {
-    if [[ $# != 1 || -z $1 ]]; then echo 'Usage: bash build.sh NEW-OUTPUT-DIR' >&2; exit 2; fi
+    if [[ ${1-} == --check ]]; then
+        shift
+        exec python3 "$here/resolve.py" -- ${ALPINE_VERSION+"$ALPINE_VERSION"} "$@"
+    fi
+    if [[ $# != 1 || -z $1 || $1 == -* ]]; then echo 'Usage: bash build.sh NEW-OUTPUT-DIR | --check [VERSION]' >&2; exit 2; fi
     out=$1
+    [[ ! -e $out && ! -L $out ]] || { echo "Already exists: $out" >&2; exit 2; }
+    resolve_release ${ALPINE_VERSION+"$ALPINE_VERSION"}
     mkdir -- "$out"
     mkdir -- "$out"/{keys,aarch64}
     trap cleanup EXIT

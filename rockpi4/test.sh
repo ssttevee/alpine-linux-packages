@@ -3,6 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./build.sh
+if [[ $# -gt 1 || ( $# == 1 && $1 != --resolve-only ) ]]; then
+    echo 'Usage: bash test.sh [--resolve-only]' >&2
+    exit 2
+fi
+python3 -B test_resolve.py
+resolve_release ${ALPINE_VERSION+"$ALPINE_VERSION"}
+if [[ ${1-} == --resolve-only ]]; then
+    printf 'v%s linux-lts %s %s\n' "$branch" "$kernel_version" "$rev"
+    exit 0
+fi
 scratch=$(mktemp -d)
 trap 'cleanup; rm -rf "$scratch"' EXIT
 if bash build.sh "$scratch"; then exit 1; fi

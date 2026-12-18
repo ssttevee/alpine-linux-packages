@@ -1,9 +1,9 @@
 # Alpine 3.24 packages for the Radxa ROCK Pi 4B+
 
-From the repository root on x86_64 Linux with Bash, GNU tar, Docker and network access:
+From the repository root on x86_64 Linux with Bash, Python 3, GNU tar, Docker and network access:
 
 ```bash
-bash rockpi4/build.sh "$PWD/board-input"
+ALPINE_VERSION=3.24.4 bash rockpi4/build.sh "$PWD/board-input"
 ```
 
 Use a **new directory** with an existing parent. A full kernel build takes substantial Docker disk space and runs ten compiler jobs. No ARM emulation, local aports clone, signing credentials or device access is needed. The builders receive selected files over stdin, not a mounted checkout. Docker may cache toolchain images; build inputs are downloaded afresh. Alpine's 3.24 image and package mirrors track branch updates, so this is not a bit-for-bit snapshot.
@@ -20,10 +20,24 @@ aarch64/
 
 Keep these together as input to a separate image builder. The script verifies signatures against the exported keys, but they establish no external trust. It exports no private keys, repository index, kernel headers, docs, disk image or installer. Discard partial output on failure. Containers are disposable; the exit trap removes the kernel volume, which can contain module signing material. After a forced shutdown, remove any leftover build volume before sharing Docker storage. Check redistribution rights for the proprietary Ampak firmware before distributing any package or image.
 
+## Release selection
+
+Omit `ALPINE_VERSION` to use the reviewed [lock](alpine.lock.json). When supplied it must match exactly. Before creating output, the build queries only the live `vMAJOR.MINOR/main` aarch64 repository using `apk` with Alpine's aarch64 keys, no cached index and no installed packages. Missing, ambiguous, unauthenticated or changed release/kernel records stop the build. The branch selects both builder bases, verification and distfiles. Only the two signed package records are locked, not the entire repository or Docker images. U-Boot and TF-A remain independently pinned in their APKBUILD.
+
+```bash
+# Print verified lock JSON without building (pass the version here OR via ALPINE_VERSION).
+bash rockpi4/build.sh --check 3.24.4
+# Inspect a proposed refresh without modifying the lock or triggering a build.
+python3 rockpi4/resolve.py --candidate 3.24.4
+```
+
+For an upgrade, substitute the desired patch release in `--candidate`, save stdout separately and review the diff before replacing `rockpi4/alpine.lock.json`. The requested release must still be offered by the stable branch. Review new kernel recipes and update the independent config baseline in `linux-rockpi4/test.sh` only after checking the differences. For image automation, use `version` as `ALPINE_VERSION`, `branch` without `v`, and `linux-lts.version` (including `-rN`) for the runtime APK filename. `linux-lts.commit` identifies the kernel recipe, not the image's aports release tag. Keep the lock outside `board-input`.
+
 ## Checks and limits
 
 ```bash
-bash rockpi4/test.sh
+bash rockpi4/test.sh --resolve-only  # drift tests + live index; no signing or compilation
+bash rockpi4/test.sh                 # integration test below
 ```
 
 This integration test builds and installs the firmware and loader into disposable roots, checks their contents and signatures, generates the kernel recipe and verifies all sources with `abuild fetch`. It does not compile Linux. The kernel uses Alpine's [linux-lts recipe](https://github.com/alpinelinux/aports/tree/7a743fa4d6c109024cf7238a82de6cdea06783ac/main/linux-lts) with the `rockpi4` flavor. `abuild` tries Alpine's v3.24 distfiles mirror, then the kernel.org source URLs on download failure. A checksum mismatch stops the build. Compilation runs offline with LLVM. U-Boot and TF-A commits are pinned separately in [their recipe](u-boot-rockpi4/APKBUILD).

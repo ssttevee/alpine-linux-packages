@@ -1,4 +1,5 @@
-FROM alpine:3.24
+ARG ALPINE_BRANCH=3.24
+FROM alpine:${ALPINE_BRANCH}
 RUN apk add --no-cache alpine-sdk gcc-aarch64-none-elf gcc-arm-none-eabi bison flex python3 py3-setuptools python3-dev swig bash openssl-dev gnutls-dev py3-elftools dtc dtc-dev coreutils util-linux-misc && adduser -D -u 10000 builder && addgroup builder abuild
 USER builder
 WORKDIR /home/builder
