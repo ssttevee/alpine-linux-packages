@@ -46,7 +46,7 @@ loader() {
 prepare_kernel() {
     image=$(docker build --build-arg "ALPINE_BRANCH=$branch" -q - < "$here/linux-rockpi4/Containerfile")
     volume=$(docker volume create)
-    tar -C "$here/linux-rockpi4" -cf - generate.py rockpi4.config test.sh cross-build.sh |
+    tar -C "$here/linux-rockpi4" -cf - generate.py rockpi4.config rockpi4.required check_config.py test.sh cross-build.sh |
         docker run --rm -i -v "$volume:/work" "$image" sh -ec '
             tar xf -
             git init -q aports

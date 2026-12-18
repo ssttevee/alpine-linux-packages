@@ -28,6 +28,9 @@ cp "$REPODEST"/keys/*.rsa.pub /etc/apk/keys/
 abuild -d -K rootpkg index
 cd "$REPODEST/rockpi4/aarch64"
 apk verify ./*.apk
+# Read the runtime APK, not the fragment or the pre-package build tree.
+tar -ixOzf linux-rockpi4-[0-9]*.apk "boot/config-$release" > "$REPODEST/packaged.config"
+python3 /work/check_config.py "$REPODEST/packaged.config"
 apk --arch aarch64 --repositories-file /dev/null --repository "$REPODEST/rockpi4" --no-network search -x linux-rockpi4 | grep '^linux-rockpi4-'
 [ ! -e "$pkgbasedir/linux-rockpi4/usr/share/doc" ]
 [ -s "$pkgbasedir/linux-rockpi4/boot/dtbs-rockpi4/rockchip/rk3399-rock-pi-4b-plus.dtb" ]
