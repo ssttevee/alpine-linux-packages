@@ -8,7 +8,7 @@ ALPINE_VERSION=3.24.4 bash rockpi4/build.sh "$PWD/board-input"
 
 Use a **new directory** with an existing parent. A full kernel build takes substantial Docker disk space and runs ten compiler jobs. No ARM emulation, local aports clone, signing credentials or device access is needed. The builders receive selected files over stdin, not a mounted checkout. Docker may cache toolchain images; build inputs are downloaded afresh. Alpine's 3.24 image and package mirrors track branch updates, so this is not a bit-for-bit snapshot.
 
-On success the directory contains only:
+The default LTS build produces the following files. The `current` build substitutes `linux-rockpi4-7.3.9-r0.apk` for the kernel APK.
 
 ```text
 keys/       # three disposable signers' public keys, original filenames
@@ -33,7 +33,7 @@ Use a separate input directory and output checkout per track. The image filename
 
 ## Release selection
 
-Omit `ALPINE_VERSION` to use the reviewed [lock](alpine.lock.json). When supplied it must match exactly. Before creating output, the build queries only the live `vMAJOR.MINOR/main` aarch64 repository using `apk` with Alpine's aarch64 keys, no cached index and no installed packages. Missing, ambiguous, unauthenticated or changed release/kernel records stop the build. The branch selects both builder bases, verification and distfiles. Only the two signed package records are locked, not the entire repository or Docker images. U-Boot and TF-A remain independently pinned in their APKBUILD.
+Omit `ALPINE_VERSION` to use the reviewed [lock](alpine.lock.json). When supplied it must match exactly. Both tracks verify the live `alpine-release` and `linux-lts` records in `vMAJOR.MINOR/main`. Only `current` also checks `linux-lts` in `edge/main` against [its separate lock](current.lock.json). These queries use `apk` with Alpine's aarch64 keys, no cached index and no installed packages. Missing, ambiguous, unauthenticated or changed records stop the build before output creation. The stable branch selects both builder bases, verification and the distfiles mirror. The locks do not freeze entire repositories or Docker images. U-Boot and TF-A remain independently pinned in their APKBUILD.
 
 ```bash
 # Print verified lock JSON without building (pass the version here OR via ALPINE_VERSION).
