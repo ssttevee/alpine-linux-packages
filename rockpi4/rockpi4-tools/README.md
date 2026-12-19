@@ -1,0 +1,19 @@
+# rockpi4-tools — optional diskless setup preview
+
+`rockpi-config` is a terminal menu for the Radxa ROCK Pi 4B+ diskless image. `rockpi-info` prints a read-only inventory; detection does not prove a peripheral works. Neither command runs automatically. This package replaces the earlier 0.1 staging wrapper, not Alpine's package manager. No build toolchain, kernel management or boot-time service is installed by this package.
+
+## Build and install
+
+From this directory, with Docker and network access, run `sh test.sh /path/to/new-output` (set `ALPINE_VERSION=3.24.4` for the older branch). The tests run in disposable containers. The export contains a signed noarch package in `aarch64/` and its disposable signer's public key in `keys/`. No private keys are exported. The source is not part of the default boot image.
+
+On a matching Alpine host with the main repository available, authenticate the exported public key independently before trusting it. Verify the package with `apk verify` using the trusted keys and install the exact local APK with `apk add /absolute/path/to/package.apk`. Keep the APK and its public key. Diskless installs are temporary until both the package cache and local configuration have been saved and verified. Do not rely on the menu being available for recovery.
+
+## Storage & Persistence
+
+1. Run `rockpi-info` and verify the boot medium. Keep a complete independent backup and a recovery card. Stop all writers and run `rockpi-config` as root in a trusted local maintenance environment.
+2. Under Alpine setup, choose local backup and package cache on the boot partition. These call `setup-lbu` and `setup-apkcache`. The cache must be accessible while the initramfs reconstructs userspace; a later OpenRC mount is too late. Refresh the cache with Alpine's `apk cache download` and check its contents.
+3. If no data partition exists, review [partition creation](PARTITION.md). Creating ROCKDATA formats the remaining space; it cannot recover an old partition. The operation is optional and never resizes the boot volume. Do not do this to an installer card that must retain its original image checksum.
+4. Read [directory migration](MOUNTS.md) before selecting persistent directories. The mount configuration is best effort, not a boot interlock. A failed mount can leave a writable RAM directory. Do not start applications until you verify the mounted backing storage after reboot. Whole `/var` and service state migrations are intentionally unsupported.
+5. Review changes, save explicitly with LBU, inspect the saved archive, then test an offline reboot with recovery access. Verify `mount`, `df`, the directory contents and the actual installed package list. An APK exit status alone does not establish that every package was restored.
+
+Partition and mount write paths have only been exercised with fixtures. No changes take effect just by installing the APK. A partition write or a copy to ext4 is persistent immediately; quitting the menu does not undo it.

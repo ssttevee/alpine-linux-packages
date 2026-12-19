@@ -1,0 +1,124 @@
+#!/bin/sh
+# Inventory only. Never source configuration or print arbitrary identifiers.
+set -eu
+export LC_ALL=C
+usage='usage: rockpi-info'
+if [ "$#" -eq 1 ]; then
+    case $1 in -h|--help) echo "$usage"; exit 0;; esac
+fi
+[ "$#" -eq 0 ] || { echo "$usage" >&2; exit 2; }
+
+# Offline fixtures supply their own /proc, /sys and /etc.
+r=${ROCKPI_INFO_ROOT-}
+read_value() {
+    if [ -r "$1" ]; then
+        tr '\000' '\n' 2>/dev/null < "$1" || :
+    fi
+}
+
+dt=$r/sys/firmware/devicetree/base
+[ -r "$dt/model" ] || dt=$r/proc/device-tree
+model=$(read_value "$dt/model")
+case $model in
+    'Radxa ROCK Pi 4'|'Radxa ROCK Pi 4'[ABC]|'Radxa ROCK Pi 4'[ABC]+|'Radxa ROCK 4'[ABC]+) ;;
+    *) model=unknown;;
+esac
+printf 'Model: %s\n' "$model"
+alpine=$(read_value "$r/etc/alpine-release" | awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ {print; exit}')
+kernel=$(read_value "$r/proc/sys/kernel/osrelease" | awk '/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?(-(rockpi4|lts|edge|virt))?$/ {print; exit}')
+printf 'Alpine: %s\nKernel: %s\n' "${alpine:-unknown}" "${kernel:-unknown}"
+if [ -z "$r" ]; then printf 'Architecture: %s\n' "$(uname -m)"; fi
+soc=unknown
+if read_value "$dt/compatible" | grep -Fxq rockchip,rk3399; then soc='Rockchip RK3399'; fi
+online=$(read_value "$r/proc/cpuinfo" | awk '/^processor[[:space:]]*:[[:space:]]*[0-9]+$/ {n++} END {if (n) print n}')
+printf 'CPU: %s, %s online\n' "$soc" "${online:-unknown}"
+read_value "$r/proc/meminfo" | awk '
+    $2 ~ /^[0-9]+$/ && $3 == "kB" {m[$1] = int($2/1024) " MiB"}
+    END {printf "RAM: %s total, %s available\n", m["MemTotal:"] ? m["MemTotal:"] : "unknown", m["MemAvailable:"] ? m["MemAvailable:"] : "unknown"}'
+for component in CPU GPU; do
+    temp=
+    for zone in "$r"/sys/class/thermal/thermal_zone*; do
+        case $component:$(read_value "$zone/type") in
+            CPU:cpu-thermal|GPU:gpu-thermal) ;;
+            *) continue;;
+        esac
+        temp=$(read_value "$zone/temp" | awk '/^-?[0-9]+$/ && $1 >= -50000 && $1 <= 150000 {printf "%.1f C", $1/1000; exit}')
+        [ -z "$temp" ] || break
+    done
+    printf '%s temperature: %s\n' "$component" "${temp:-unknown}"
+done
+
+found=no
+for disk in "$r"/sys/block/mmcblk[0-9]; do
+    [ -d "$disk" ] || continue
+    case $(read_value "$disk/device/type") in
+        MMC) kind=eMMC;;
+        SD) kind=SD;;
+        *) kind=unknown;;
+    esac
+    # Linux reports sizes in 512-byte sectors.
+    size=$(read_value "$disk/size" | awk '/^[0-9]+$/ {printf "%.1f GiB", $1/2097152; exit}')
+    printf 'Media: %s (%s, %s)\n' "${disk##*/}" "$kind" "${size:-size unknown}"
+    found=yes
+done
+[ "$found" = yes ] || echo 'Media: no MMC devices detected'
+
+# Only inspect local MMC mounts, never arbitrary paths from lbu.conf.
+mounts=$r/proc/mounts
+read_value "$mounts" | awk '
+    $2 == "/" && $3 ~ /^(tmpfs|ramfs)$/ {root="RAM (diskless)"}
+    $2 == "/" && $3 ~ /^(ext[234]|xfs|btrfs|f2fs)$/ {root="disk-backed"}
+    $2 == "/.modloop" {loop=1}
+    END {print "Root:", root ? root : "unknown"
+         print "Modloop:", !NR ? "unknown" : loop ? "mounted" : "not detected"}'
+read_value "$mounts" | awk '
+    $1 ~ /^\/dev\/mmcblk[0-9]p[0-9]+$/ && $2 == "/media/" substr($1,6) && $3 ~ /^(vfat|ext[234]|f2fs|exfat)$/ {
+        print substr($1,6), ($4 ~ /^ro(,|$)/ ? "read-only" : "read-write")
+    }' | while read -r media mode; do
+    printf 'Mount: /media/%s (%s)\n' "$media" "$mode"
+    dir=$r/media/$media
+    saved=unknown
+    if [ -r "$dir" ] && [ -x "$dir" ] && [ ! -L "$dir" ]; then
+        saved='not detected'
+        for archive in "$dir"/*.apkovl.tar.gz "$dir"/*.apkovl.tar.gz.*; do
+            if [ ! -L "$archive" ] && [ -s "$archive" ] && [ -f "$archive" ]; then
+                saved=present
+                break
+            fi
+        done
+    fi
+    printf 'Saved overlay on %s: %s\n' "$media" "$saved"
+done
+lbu=$(read_value "$r/etc/lbu/lbu.conf" | awk '
+    /^[[:space:]]*LBU_MEDIA=/ {
+        sub(/^[[:space:]]*LBU_MEDIA=/, "")
+        sub(/[[:space:]]+.*$/, "")
+        if (/^".*"$/ || /^\047.*\047$/) $0=substr($0,2,length($0)-2)
+        target=$0
+    }
+    END {if (target ~ /^mmcblk[0-9]p[0-9]+$/) print target
+         else if (target == "") print "not set"}')
+[ -r "$r/etc/lbu/lbu.conf" ] || lbu=unknown
+printf 'LBU destination: %s\n' "${lbu:-unknown}"
+
+# Print class names only, not interface names, addresses or device IDs.
+classes=$r/sys/class
+detected=
+detect() {
+    label=$1
+    shift
+    for entry do
+        if [ -d "$entry" ]; then
+            detected="$detected $label"
+            break
+        fi
+    done
+}
+detect Ethernet "$classes"/net/eth[0-9]*/device "$classes"/net/en*/device
+detect Wi-Fi "$classes"/net/*/wireless "$classes"/ieee80211/phy*
+detect Bluetooth "$classes"/bluetooth/hci[0-9]*
+detect audio "$classes"/sound/card[0-9]*
+detect GPU "$classes"/drm/renderD[0-9]*
+detected=${detected# }
+printf 'Detected: %s\n' "${detected:-unknown}"
+echo 'Detection only; hardware operation and boot source not verified.'

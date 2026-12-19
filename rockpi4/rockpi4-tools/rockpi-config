@@ -1,0 +1,254 @@
+#!/bin/sh
+set -f
+unset ROOT LIBDIR LBU_BACKUPDIR DELETEOLDCONFIGS DIALOGOPTS ENCRYPTION DRYRUN
+fstab=/etc/fstab
+helpers=/usr/libexec/rockpi4
+warning='Persistence is best-effort. Missing mounts can cause applications to write to RAM. Check mounts after reboot before starting writers.'
+case $#:${1-} in
+	0:) ;;
+	1:--help|1:-h)
+		cat <<'EOF'
+Usage: rockpi-config [--help]
+Open the ROCK Pi 4 dialog menu for board information, storage and Alpine setup.
+Review plans before typing the requested confirmation. Cancel goes back.
+Diskless settings are not saved automatically; review and commit with lbu.
+EOF
+		exit 0;;
+	*) echo 'Usage: rockpi-config [--help]' >&2; exit 2;;
+esac
+command -v dialog >/dev/null || { echo 'rockpi-config requires dialog' >&2; exit 1; }
+
+ui() {
+	dialog --stdout --backtitle 'ROCK Pi 4 | Alpine Linux' "$@"
+}
+
+show() {
+	ui --title "$1" --scrollbar --msgbox "${2:-No output.}" 0 0
+}
+
+report() {
+	title=$1
+	shift
+	if output=$("$@" 2>&1); then
+		show "$title" "${output:-Done.}"
+	else
+		show "$title - failed" "${output:-Command failed.}"
+	fi
+}
+
+confirm() {
+	answer=$(ui --title 'Confirm write' --inputbox "$1
+
+Type $2 to proceed or Cancel to go back." 0 0) || return 1
+	[ "$answer" = "$2" ] && return 0
+	show 'Cancelled' 'Confirmation did not match. Nothing applied.'
+	return 1
+}
+
+preview() {
+	backend=$helpers/$1
+	shift
+	if ! text=$("$backend" plan "$@" 2>&1); then
+		show 'Plan unavailable' "${text:-Cannot prepare this operation.}"
+		return
+	fi
+	last=${text##*'
+'}
+	case $last in
+		'CONFIRM '*) token=${last#CONFIRM };;
+		*) token=;;
+	esac
+	case $token in
+		''|*[[:space:]]*) show 'No action available' "$text"; return;;
+	esac
+	show 'Review proposed changes' "${text%"$last"}" || return
+	case ${backend##*/} in
+		create-partition) confirm 'Create and format the proposed partition?' CREATE || return;;
+		configure-mounts)
+			check_policy "$*" || return
+			confirm "Apply these mounts? Commit separately with lbu.
+$warning" APPLY || return
+			check_policy "$*" || return;;
+		*) return;;
+	esac
+	report 'Apply changes' "$backend" apply "$token" "$@"
+}
+
+mounts() {
+	if ! current=$("$helpers/configure-mounts" status 2>&1); then
+		show 'Mount status unavailable' "$current"
+		return
+	fi
+	list=$(ui --title 'Persistent mounts' --inputbox "$current
+
+Type the complete desired list, including existing selections to keep.
+Choices: home root srv data (space separated).
+Leave blank to keep everything unchanged." 0 0) || return
+	# Globbing is disabled; only literal, unique mount names are accepted.
+	set --
+	for name in $list; do
+		case $name in
+			home|root|srv|data) ;;
+			*) show 'Invalid mount' 'Use only home root srv data.'; return;;
+		esac
+		case " $* " in
+			*" $name "*) show 'Duplicate mount' "$name"; return;;
+		esac
+		set -- "$@" "$name"
+	done
+	[ "$#" -gt 0 ] && preview configure-mounts "$@"
+}
+
+storage() {
+	while action=$(ui --cancel-label Back --menu 'Storage & Persistence' 0 0 0 \
+		partition 'Create and format a data partition' \
+		mounts 'Review or change persistent mounts' back 'Back'); do
+		case $action in
+			partition) preview create-partition;;
+			mounts) mounts;;
+			back) break;;
+		esac
+	done
+}
+
+boot_target() {
+	if record=$("$helpers/media" boot 2>&1); then
+		part=${record%% *}
+		mp=/media/$part
+		case $part in
+			mmcblk[01]p1) [ "$record" = "$part $mp" ] && return 0;;
+		esac
+	fi
+	show 'Cannot verify boot partition' "$record"
+	return 1
+}
+
+unchanged() {
+	boot_target || return 1
+	[ "$record" = "$1" ] && return 0
+	show 'Cancelled' 'Boot partition changed. Review the target again.'
+	return 1
+}
+
+setup() {
+	boot_target || return
+	case $1 in
+		setup-lbu) target=$part;;
+		setup-apkcache) target=$mp/cache;;
+	esac
+	confirm "Run $1 $target on boot media $mp?
+This can change configuration and storage. No automatic lbu commit." SETUP || return
+	unchanged "$record" || return
+	report "$1" "$1" "$target"
+}
+
+check_lbu() {
+	# Stock lbu gives LBU_BACKUPDIR precedence even over explicit media.
+	conf=/etc/lbu/lbu.conf
+	if [ -f "$conf" ] && ! awk '!/^[[:space:]]*#/ && /LBU_BACKUPDIR|DELETEOLDCONFIGS|ENCRYPTION|DRYRUN/ {exit 1}' "$conf"; then
+		show 'Unsupported lbu configuration' 'Check LBU_BACKUPDIR, DELETEOLDCONFIGS, ENCRYPTION and DRYRUN before continuing.'
+		return 1
+	fi
+}
+
+# lbu lists paths relative to /. Match whole components, including patterns.
+policy_ok() (
+	rules=$(lbu "$1" -l) || exit 1
+	while IFS= read -r rule; do
+		[ -n "$rule" ] || continue
+		rule=$(printf '%s\n' "$rule" | sed -E 's@(^|/)(\./|/)+@\1@g; s@^/@@; s@/$@@') || exit 1
+		case /$rule/ in */../*|//|/./) exit 1;; esac
+		[ "$1" != include ] || rule=${rule%%/*}
+		for path in $2; do
+			# shellcheck disable=SC2254
+			case $path in $rule) exit 1;; esac
+		done
+	done <<EOF
+$rules
+EOF
+	exit 0
+)
+
+check_policy() {
+	check_lbu || return 1
+	policy_ok exclude 'etc etc/fstab' && { [ -z "$1" ] || policy_ok include "mnt $1"; } && return 0
+	show 'LBU policy conflict or unreadable list' 'Review lbu include -l for selected trees and /mnt, and lbu exclude -l for /etc/fstab. Resolve conflicts before continuing.'
+	return 1
+}
+
+fstab_state() {
+	[ -f "$fstab" ] && [ ! -L "$fstab" ] && sha256sum < "$fstab"
+}
+
+verify_archive() (
+	archive=$mp/$host.apkovl.tar.gz
+	[ -f "$archive" ] && [ ! -L "$archive" ] || exit 1
+	tmp=$(mktemp -d) || exit 1
+	trap 'rm -rf "$tmp"' EXIT
+	gzip -t "$archive" && tar -xOzf "$archive" etc/fstab > "$tmp/saved" &&
+		cmp -s "$tmp/saved" "$fstab" && current=$(fstab_state) && [ "$current" = "$before" ]
+)
+
+overlay() {
+	boot_target && check_lbu || return
+	if [ "$1" = commit ]; then
+		if ! before=$(fstab_state) || ! host=$(hostname) || [ -z "$host" ]; then
+			show 'Cannot prepare commit' 'Check /etc/fstab and hostname.'
+			return
+		fi
+		if ! trees=$(awk '/^# rockpi4 mounts / {print substr($0,18)}' "$fstab"); then
+			show 'Cannot prepare commit' 'Cannot read /etc/fstab.'
+			return
+		fi
+		check_policy "$trees" || return
+	fi
+	if ! pending=$(lbu status "$part" 2>&1); then
+		pending="lbu status failed: ${pending:-No details.}"
+	fi
+	show "lbu status - $part (advisory)" "Status may miss changes. A commit saves the full overlay.
+
+${pending:-No changes reported.}" || return
+	[ "$1" = commit ] || return
+	confirm "Run lbu commit on $mp? This writes the configuration overlay.
+$warning" COMMIT || return
+	unchanged "$record" && check_policy "$trees" || return
+	if ! current=$(fstab_state) || [ "$current" != "$before" ] || [ "$(hostname)" != "$host" ]; then
+		show 'Cancelled' '/etc/fstab changed or the hostname no longer matches. Review again.'
+		return
+	fi
+	if ! output=$(lbu commit "$part" 2>&1); then
+		show 'lbu commit failed' "${output:-Check the boot medium before rebooting.}"
+	elif ! unchanged "$record" || ! verify_archive 2>/dev/null; then
+		show 'Overlay verification failed' "Commit ran but /etc/fstab could not be verified on $mp. Check the archive before rebooting.
+$output"
+	else
+		show 'lbu commit' "Verified /etc/fstab in $mp/$host.apkovl.tar.gz.
+$warning
+$output"
+	fi
+}
+
+alpine() {
+	while action=$(ui --cancel-label Back --menu 'Alpine setup' 0 0 0 \
+		setup-lbu 'Set overlay location on boot media' \
+		setup-apkcache 'Set package cache on boot media' \
+		status 'lbu status - review pending changes' \
+		commit 'lbu commit - review and save overlay' back 'Back'); do
+		case $action in
+			setup-lbu|setup-apkcache) setup "$action";;
+			status|commit) overlay "$action";;
+			back) break;;
+		esac
+	done
+}
+
+while choice=$(ui --cancel-label Exit --menu 'ROCK Pi 4 configuration' 0 0 0 \
+	info 'rockpi-info' storage 'Storage & Persistence' alpine 'Alpine setup' exit 'Exit'); do
+	case $choice in
+		info) report rockpi-info rockpi-info;;
+		storage) storage;;
+		alpine) alpine;;
+		exit) break;;
+	esac
+done
+exit 0

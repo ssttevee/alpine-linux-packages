@@ -1,0 +1,34 @@
+# Optional diskless setup utility. No installation hooks.
+pkgname=rockpi4-tools
+pkgver=0.2.0
+pkgrel=0
+pkgdesc="ROCK Pi 4B+ information and interactive diskless storage setup"
+url="https://github.com/ssttevee/alpine-linux-packages"
+arch="noarch"
+license="MIT"
+depends="alpine-conf busybox dialog blkid partx e2fsprogs"
+source="rockpi-info rockpi-config media create-partition configure-mounts"
+builddir="$srcdir"
+
+check() {
+	local f
+	for f in $source; do sh -n "$f"; done
+	sh rockpi-config --help
+}
+
+package() {
+	local f
+	install -Dm755 rockpi-info "$pkgdir/usr/bin/rockpi-info"
+	install -Dm755 rockpi-config "$pkgdir/usr/sbin/rockpi-config"
+	for f in media create-partition configure-mounts; do
+		install -Dm755 "$f" "$pkgdir/usr/libexec/rockpi4/$f"
+	done
+}
+
+sha512sums="
+c1d028be11b6a418005fd882b55ac024d867f1617fc04c972e3b51316672ff5089bc2adabce4e5baf4d1d8e9d744443c7f5694e0558ca29762b43aa47b8c79db  rockpi-info
+361ef3c30c57c2ee573826fb02c519cc0e0a31d1cebcba9886a5aca9b3e7078835fea6f93c94aff7dc01c6e6c61f116ca66dfb4b214d4c2b791364590738f811  rockpi-config
+e43a0c28e56fd723e5e82e1dfff11d8e6aa0f7ab1f6dcf2baaef55425f2c4375642cce6fc706054ff55addfe8b559c3af22a155efd4d1fdb7d839dcddc47a714  media
+e13e49dc410f92512ab7dd5428fb50ef801941d0386ab6d5df4a9b04a5341232fee0731493c012ac4963c1773834943a275fa505d0b3a5de03c07bae5679dd71  create-partition
+b549e539578c52393991857425b1fff662a0ca1aa8616346d00e247b615a550bbe45de00811eda6ed77b650b99766f0ea30322bb66cb4515f88b74f448632cd2  configure-mounts
+"

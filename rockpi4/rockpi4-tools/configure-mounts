@@ -1,0 +1,257 @@
+#!/bin/sh
+set -efu
+unset CDPATH
+cd /
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+helper=/usr/libexec/rockpi4/media
+owner=0
+group=0
+umask 077
+fail() { echo "configure-mounts: $*" >&2; exit 1; }
+[ "$(id -u)" = "$owner" ] || fail 'run as root'
+op=${1-}
+case $op in
+    status) [ $# = 1 ] || fail 'status takes no arguments';;
+    plan) shift;;
+    apply) [ $# -ge 2 ] || fail 'missing token'; supplied=$2; shift 2;;
+    *) fail 'usage: configure-mounts status | plan [names...] | apply TOKEN [names...]';;
+esac
+identity=$("$helper") || fail 'media verification failed'
+dev=$(printf '%s\n' "$identity" | awk '
+    NR!=1 || NF!=4 || $1!~/^mmcblk[01]p1$/ || $2!="/media/" $1 ||
+    $3!="/dev/" substr($1,1,7) "p2" || $4~/[^0-9a-f-]/ || $4!~/[1-9a-f]/ ||
+    $0!=$1 " " $2 " " $3 " " $4 || split($4,u,"-")!=5 || length(u[1])!=8 ||
+    length(u[2])!=4 || length(u[3])!=4 || length(u[4])!=4 || length(u[5])!=12 {exit 1}
+    {print $3}') || fail 'invalid media record'
+uuid=${identity##* }
+validate() {
+    seen=
+    for n do
+        case $n in
+            home|root|srv|data) ;;
+            var|var/*) fail '/var and service state need offline migration';;
+            *) fail 'unsupported path';;
+        esac
+        case " $seen " in *" $n "*) fail 'duplicate path';; esac
+        seen=${seen:+"$seen "}$n
+    done
+}
+block() {
+    echo "# rockpi4 mounts $1"
+    # Retain identity for future checks, not for boot-time device lookup.
+    echo "# ROCKDATA $uuid"
+    echo "$dev /mnt ext4 nodev,nosuid 0 0"
+    for name in $1; do echo "/mnt/$name /$name none bind 0 0"; done
+    echo '# rockpi4 end'
+}
+# Only replace a byte-for-byte recognized block. setup-lbu may append lines.
+[ -f etc/fstab ] && [ ! -L etc/fstab ] || fail 'unsafe fstab'
+selected=$(awk '/^# rockpi4 mounts / {print substr($0,18)}' etc/fstab)
+validate $selected
+prefix() { awk '/^# rockpi4 mounts / {exit} {print}' etc/fstab; }
+suffix() { awk 'ended {print} /^# rockpi4 end$/ {ended=1}' etc/fstab; }
+original() { prefix; if [ -n "$selected" ]; then block "$selected"; suffix; fi; }
+original | cmp - etc/fstab >/dev/null || fail 'unexpected managed entries or missing final newline'
+if [ "$op" = status ]; then set -- $selected; fi
+validate "$@"
+for n in $selected; do
+    case " $* " in *" $n "*) ;; *) fail 'disabling requires offline migration';; esac
+done
+added=
+for n do
+    case " $selected " in *" $n "*) ;; *) added="$added $n";; esac
+done
+wanted=$*
+trusted() {
+    [ -d "$1" ] && [ ! -L "$1" ] || fail "unsafe /$1"
+    if [ "${1##*/}" = root ]; then
+        [ "$(stat -c '%u:%g:%a' "$1")" = "$owner:$group:700" ] || fail "/$1 must be root:root 0700"
+    fi
+    case $(stat -c '%u:%a' "$1") in
+        "$owner":[57][0145][0145]) ;;
+        *) fail "untrusted permissions: /$1";;
+    esac
+}
+# Refuse unknown device aliases as well as noncanonical paths rather than
+# trying to model every variant understood by mount(8).
+{ prefix; suffix; } | awk -v paths="mnt $wanted" -v dev="$dev" -v uuid="$uuid" '
+    BEGIN {n=split(paths,p," ")}
+    /rockpi4 (mounts|end)/ {exit 1}
+    /^[[:space:]]*(#|$)/ {next}
+    $2 ~ /^\// && targets[$2]++ {exit 1}
+    NF<4 || index(tolower($1),uuid) || index($1,dev) || $1~/ROCKDATA|^PART|^\/dev\/disk\// {exit 1}
+    {for (j=1;j<=2;j++) {
+        if ($j~/\\|\/\/|\/\.\.?($|\/)/) exit 1
+        for (i=1;i<=n;i++) if ($j=="/" p[i] || index($j,"/" p[i] "/")==1) exit 1
+    }}
+' || fail 'conflicting or unsupported fstab entry'
+echo "$identity"
+echo "Selected: ${selected:-none}"
+[ "$op" != status ] || exit 0
+if [ -z "$added" ]; then
+    [ "$op" = plan ] || fail 'nothing to apply'
+    echo 'No changes.'; exit 0
+fi
+trusted run
+trusted etc
+trusted mnt
+case " $wanted " in
+    *' data '*) [ -f sbin/mkmntdirs ] && [ -x sbin/mkmntdirs ] || fail '/data requires OpenRC mkmntdirs';;
+esac
+number=$(cat "sys/class/block/${dev##*/}/dev")
+mounts() {
+    awk -v paths="mnt $wanted" -v dev="$dev" -v id="$number" -v mode="$1" '
+        BEGIN {n=split(paths,p," "); if(id!~/^[0-9]+:[0-9]+$/) bad=1}
+        NF<10 {bad=1; next}
+        $5=="/" {roots++}
+        $3==id || $(NF-1)==dev || $5=="/mnt" {
+            count++
+            if ($3!=id || $4!="/" || $5!="/mnt" || $(NF-2)!="ext4" || $(NF-1)!=dev ||
+                $6!~("^" mode "(,|$)") || $NF!~("^" mode "(,|$)")) bad=1
+            next
+        }
+        {for(i=1;i<=n;i++) if ($5=="/" p[i] || index($5,"/" p[i] "/")==1) bad=1}
+        END {exit (bad || roots!=1 || count!=(mode=="off" ? 0 : 1))}
+    ' proc/self/mountinfo || fail 'unexpected mounts; use an offline maintenance boot'
+}
+idle() (
+    set +f
+    for maps in proc/[0-9]*/maps; do
+        [ -f "$maps" ] || continue
+        awk -v paths="mnt $wanted" '
+            BEGIN {n=split(paths,p," ")}
+            {for(i=1;i<=n;i++) if ($6=="/" p[i] || index($6,"/" p[i] "/")==1) exit 1}
+        ' "$maps" || fail "active mapping or unreadable $maps"
+    done
+    for link in proc/[0-9]*/cwd proc/[0-9]*/root proc/[0-9]*/exe proc/[0-9]*/fd/*; do
+        [ -L "$link" ] || continue
+        target=$(readlink "$link") || { [ ! -L "$link" ] && continue; fail "cannot inspect $link"; }
+        for n in mnt $wanted; do
+            case $target in "/$n"|"/$n/"*|"/$n (deleted)") fail "active /$n ($link)";; esac
+        done
+    done
+)
+mounts off
+idle
+lock=run/rockpi4-mounts
+mkdir "$lock" || fail 'another operation or stale lock'
+mounted=no
+tmp=
+cleanup() {
+    if [ "$mounted" = yes ]; then umount mnt || exit 1; fi
+    if [ -n "$tmp" ]; then rm -f "$tmp"; fi
+    rm -rf "$lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+# Compare copied content and metadata independently; never follow symlinks.
+snapshot() (
+    cd "$1"
+    find . -print0 > "$work/paths"
+    sort -z "$work/paths" > "$work/sorted"
+    xargs -0 sh -ec '
+        for p do
+            printf "%s\0" "$p"
+            stat -c "%u:%g:%f" "$p"
+            if [ -L "$p" ]; then readlink "$p"
+            elif [ -f "$p" ]; then
+                [ "$(stat -c %h "$p")" = 1 ] || exit 1
+                sha256sum "$p"
+            elif [ ! -d "$p" ]; then exit 1
+            fi
+        done
+    ' sh < "$work/sorted" > "$work/tree"
+    sha256sum < "$work/tree"
+)
+work=$PWD/$lock
+check_dest() {
+    for n in $added; do
+        [ ! -L "mnt/$n" ] && [ ! -e "mnt/$n" ] || fail "/mnt/$n already exists; reconcile offline"
+    done
+    for n in $selected; do
+        trusted "mnt/$n"
+        trusted "$n"
+        snapshot "$n" > "$lock/local"
+        snapshot "mnt/$n" > "$lock/persisted"
+        cmp "$lock/local" "$lock/persisted" || fail "divergent /$n; reconcile offline"
+    done
+}
+underlay() {
+    mounts off
+    trusted mnt
+    entries=$(find mnt -mindepth 1 -maxdepth 1 -print -quit)
+    [ -z "$entries" ] || fail '/mnt is not empty'
+}
+open_disk() {
+    underlay
+    mount -t ext4 -o "$1,nodev,nosuid,noexec" "$dev" mnt
+    mounted=yes
+    mounts "${1%%,*}"
+    trusted mnt
+    check_dest
+}
+close_disk() { umount mnt; mounted=no; underlay; }
+open_disk ro,noload
+close_disk
+block "$wanted" > "$lock/block"
+sha256sum etc/fstab > "$lock/state"
+printf '%s\n' "$identity" >> "$lock/state"
+cat "$lock/block" >> "$lock/state"
+for n in $added; do
+    [ ! -L "$n" ] || fail "unsafe /$n"
+    if [ -d "$n" ]; then
+        trusted "$n"
+        snapshot "$n" > "$lock/$n"
+    elif [ "$n" = data ] && [ ! -e data ]; then echo create > "$lock/data"
+    else fail "expected directory /$n"; fi
+    cat "$lock/$n" >> "$lock/state"
+done
+hash=$(sha256sum < "$lock/state")
+token=$(printf 'MOUNT-%.16s' "$hash")
+echo "Copy to $dev (no overwrite):$added. Bind at next boot only."
+echo 'Boot assumes stable MMC numbering and empty underlying /mnt. Verify mounts before writes.'
+case " $wanted " in
+    *' data '*) echo 'Verify OpenRC localmount runs mkmntdirs for an empty /data mountpoint at boot.';;
+esac
+cat "$lock/block"
+echo 'Keep writers stopped through reboot. Review /etc/fstab and run lbu commit separately.'
+if [ "$op" = plan ]; then echo "CONFIRM $token"; exit 0; fi
+[ "$supplied" = "$token" ] || fail 'wrong or stale confirmation'
+[ "$("$helper")" = "$identity" ] || fail 'media changed'
+tmp=$(mktemp etc/.fstab.XXXXXX)
+cp -p etc/fstab "$tmp"
+prefix > "$tmp"
+cat "$lock/block" >> "$tmp"
+suffix >> "$tmp"
+idle
+open_disk rw
+stage=$(mktemp -d mnt/.rockpi4.XXXXXX)
+for n in $added; do
+    if [ "$(cat "$lock/$n")" = create ]; then
+        mkdir -m 755 data
+        snapshot data > "$lock/data"
+    fi
+    trusted "$n"
+    cp -a "$n" "$stage/$n"
+    trusted "$stage/$n"
+    snapshot "$stage/$n" > "$lock/copy"
+    cmp "$lock/$n" "$lock/copy" || fail "copy verification failed: $n"
+done
+check_dest
+for n in $added; do
+    mv -Tn "$stage/$n" "mnt/$n"
+    [ ! -e "$stage/$n" ] || fail "destination changed: $n"
+done
+rmdir "$stage"
+close_disk
+for n in $added; do
+    snapshot "$n" > "$lock/current"
+    cmp "$lock/$n" "$lock/current" || fail "source changed: $n"
+done
+sha256sum etc/fstab > "$lock/current"
+[ "$(awk 'NR==1' "$lock/state")" = "$(cat "$lock/current")" ] || fail 'fstab changed'
+underlay
+mv -f "$tmp" etc/fstab
+tmp=
+echo 'Updated RAM fstab. Review and run lbu commit separately before reboot.'
