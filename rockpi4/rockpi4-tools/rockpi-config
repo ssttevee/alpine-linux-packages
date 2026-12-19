@@ -139,7 +139,19 @@ setup() {
 	confirm "Run $1 $target on boot media $mp?
 This can change configuration and storage. No automatic lbu commit." SETUP || return
 	unchanged "$record" || return
-	report "$1" "$1" "$target"
+	if [ "$1" = setup-apkcache ]; then
+		if ! output=$(setup-apkcache "$target" 2>&1); then
+			show 'setup-apkcache failed' "${output:-Check the boot medium.}"
+			return
+		fi
+		show 'APK cache configured' "Cache location: $target
+
+Keep the boot repository and the exact URLs used for additional packages in /etc/apk/repositories. A temporary apk -X URL is not saved.
+
+Run apk cache download, then review and run lbu commit. After reboot, verify packages with apk info -e."
+	else
+		report "$1" "$1" "$target"
+	fi
 }
 
 check_lbu() {

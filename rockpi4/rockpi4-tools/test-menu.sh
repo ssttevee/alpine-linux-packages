@@ -132,6 +132,9 @@ run alpine setup-lbu SETUP
 expect 'setup-lbu mmcblk0p1'
 boot='mmcblk1p1 /media/mmcblk1p1' run alpine setup-apkcache SETUP
 expect 'setup-apkcache /media/mmcblk1p1/cache'
+expect '/etc/apk/repositories' screens
+expect 'apk cache download' screens
+expect 'lbu commit' screens
 run alpine status
 expect 'lbu status mmcblk0p1'
 expect 'M etc/example' screens

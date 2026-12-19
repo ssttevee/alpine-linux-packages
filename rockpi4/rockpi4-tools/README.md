@@ -8,6 +8,10 @@ From this directory, with Docker and network access, run `sh test.sh /path/to/ne
 
 On a matching Alpine host with the main repository available, authenticate the exported public key independently before trusting it. Verify the package with `apk verify` using the trusted keys and install the exact local APK with `apk add /absolute/path/to/package.apk`. Keep the APK and its public key. On fresh diskless Alpine without a cache, APK refuses a local package by default. Either set up caching first, or for a temporary session use `apk add --force-non-repository /absolute/path/to/package.apk` with a verified signing key. This allows a nonpersistent install, not an untrusted signature. Ensure the main repository is available for dependencies. Before committing a diskless installation, verify the local APK and its dependencies are cached and the signing key is included in the saved configuration. Diskless installs are temporary until both the package cache and local configuration have been saved and verified. Do not rely on the menu being available for recovery.
 
+## Offline package restoration
+
+Keep the local boot repository in `/etc/apk/repositories`. For network packages, also save the exact repository URL used to populate the cache. `apk -X` alone applies to one invocation. On a 3.25.1 eMMC test the menu configured the cache, but a signed `tree` APK and its index were not enough: with only the boot repository saved, 28 of 29 packages returned. Adding the matching v3.25 main URL, running `apk --no-network add tree` and committing the configuration restored the exact 29-package inventory on the next offline cold boot. BusyBox also provides a `tree` command, so check `apk info -e tree`, not just whether the command exists.
+
 ## Storage & Persistence
 
 1. Run `rockpi-info` and verify the boot medium. Keep a complete independent backup and a recovery card. Stop all writers and run `rockpi-config` as root in a trusted local maintenance environment.
