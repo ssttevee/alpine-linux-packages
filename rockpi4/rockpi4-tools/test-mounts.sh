@@ -203,6 +203,27 @@ if [ "$(id -u)" = 0 ] && chown 77:87 fixture/home/.private 2>/dev/null; then
     [ "$(readlink fixture/disk/home/.broken)" = missing ]
 fi
 reset; mkdir fixture/disk
+mkdir -p fixture/proc/10
+ln -s absent fixture/proc/10/exe
+cat > bin/readlink <<'EOF'
+#!/bin/sh
+if [ "${2-$1}" = proc/10/exe ]; then
+    printf 'readlink: proc/10/exe: cannot read link: %s\n' "$READ_ERROR" >&2
+    exit 1
+fi
+exec "$REAL_READLINK" "$@"
+EOF
+REAL_READLINK=$(command -v readlink); export REAL_READLINK
+chmod +x bin/readlink
+export READ_ERROR='No such file or directory'
+printf 'Kthread:\t0\n' > fixture/proc/10/status
+reject plan srv
+printf 'Kthread:\t1\n' > fixture/proc/10/status
+for READ_ERROR in 'Permission denied' 'Input/output error' ''; do reject plan srv; done
+READ_ERROR='No such file or directory'
+sh check plan srv > out
+grep -q '^CONFIRM ' out
+rm -rf fixture/proc/10 bin/readlink
 for name in var var/lib var/log .. /home 'home srv' '*'; do reject plan "$name"; done
 reject plan srv srv
 plan srv

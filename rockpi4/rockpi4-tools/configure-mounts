@@ -126,7 +126,19 @@ idle() (
     done
     for link in proc/[0-9]*/cwd proc/[0-9]*/root proc/[0-9]*/exe proc/[0-9]*/fd/*; do
         [ -L "$link" ] || continue
-        target=$(readlink "$link") || { [ ! -L "$link" ] && continue; fail "cannot inspect $link"; }
+        target=$(readlink -v "$link" 2>&1) || {
+            # LC_ALL=C. Fail closed on unknown diagnostics, EPERM and I/O errors.
+            case $target in
+                "readlink: $link: cannot read link: No such file or directory"|"readlink: $link: No such file or directory") ;;
+                *) fail "cannot inspect $link";;
+            esac
+            [ ! -L "$link" ] && continue
+            # Kernel threads expose a procfs exe link but have no executable.
+            case $link in
+                */exe) grep -Eq '^Kthread:[[:space:]]+1$' "${link%/*}/status" && continue;;
+            esac
+            fail "cannot inspect $link"
+        }
         for n in mnt $wanted; do
             case $target in "/$n"|"/$n/"*|"/$n (deleted)") fail "active /$n ($link)";; esac
         done
