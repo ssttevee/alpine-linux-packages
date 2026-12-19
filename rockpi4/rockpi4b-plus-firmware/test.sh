@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run inside disposable Alpine 3.24 only (see README.md).
+# Run inside disposable Alpine only (see README.md).
 set -eu
 [ -f /.dockerenv ] || { echo 'Run in disposable Docker only' >&2; exit 1; }
 pkg=rockpi4b-plus-firmware
@@ -10,6 +10,7 @@ addgroup builder abuild
 port=/home/builder/rockpi4/$pkg
 install -Dm644 APKBUILD "$port/APKBUILD"
 chown -R builder /home/builder/rockpi4
+export ABUILD_USERDIR=/home/builder/.abuild REPODEST=/home/builder/packages
 su builder -c 'abuild-keygen -anq'
 cp /home/builder/.abuild/*.pub /etc/apk/keys/
 cd "$port"

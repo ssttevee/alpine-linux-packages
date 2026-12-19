@@ -1,0 +1,25 @@
+pkgname=rockpi4b-plus-ucm
+pkgver=1.0.0
+pkgrel=0
+pkgdesc="ALSA UCM2 headphone playback for Radxa ROCK Pi 4B Plus"
+url="https://docs.radxa.com/en/rock4"
+arch="noarch"
+license="MIT"
+depends="alsa-ucm-conf"
+options="!check" # test.sh exercises the installed package using alsaucm
+source="HiFi.conf ROCKPi4.conf"
+
+package() {
+	local ucm="$pkgdir/usr/share/alsa/ucm2" model
+	install -Dm644 -t "$ucm/Rockchip/ROCKPi4" "$srcdir"/*.conf
+	mkdir -p "$ucm/conf.d/Analog"
+	# Older device trees report the 4A long name, even on the 4B+.
+	for model in radxa-RadxaROCKPi4B radxa-RadxaROCKPi4A; do
+		ln -s ../../Rockchip/ROCKPi4/ROCKPi4.conf "$ucm/conf.d/Analog/$model.conf"
+	done
+}
+
+sha512sums="
+3e53e6b2f311c9f77effdc83e0f69ca77985fb9e9befdb30f5464e69c219dfda4f91673142e6f22fc4d6b3bb9968eb322d4dbfb94617cc89630dc21022d0ed7e  HiFi.conf
+2653b56b3b2d54f90f4b23e80336acaee4fd51fad9c02c3522eb09f09a83fabee0819de0abf6deb4f2b10a6f9bf62d59c35063b9014a910a4cf02e6b7d8c799d  ROCKPi4.conf
+"

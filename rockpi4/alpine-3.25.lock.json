@@ -1,0 +1,13 @@
+{
+  "version": "3.25.1",
+  "branch": "3.25",
+  "arch": "aarch64",
+  "alpine-release": {
+    "version": "3.25.1-r0",
+    "commit": "23591324c1a3658d08c79dbf8ddda4dec89627a4"
+  },
+  "linux-lts": {
+    "version": "7.3.9-r0",
+    "commit": "2d07ba48bf5c9436a4dec53ea5cd9b8cbab4c859"
+  }
+}

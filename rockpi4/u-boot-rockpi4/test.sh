@@ -5,8 +5,13 @@ cd "$HOME/rockpi4/u-boot-rockpi4"
 test -s APKBUILD || { echo 'Missing u-boot-rockpi4 recipe' >&2; exit 1; }
 mkdir -p "$CBUILDROOT"
 apk --usermode --root "$CBUILDROOT" --initdb --arch aarch64 --no-network --no-scripts add
+export ABUILD_USERDIR="$HOME/.abuild" REPODEST="$HOME/packages"
 abuild-keygen -anq
-cp "$HOME"/.abuild/*.rsa.pub /etc/apk/keys/
+cp "$ABUILD_USERDIR"/*.rsa.pub /etc/apk/keys/
+# Use U-Boot's external dtc + pylibfdt path on 3.25; leave 3.24 unchanged.
+case $(cat /etc/alpine-release) in
+    3.25.*) export MAKEFLAGS="$MAKEFLAGS DTC=/usr/bin/dtc" ;;
+esac
 abuild -d -K -s "$HOME/distfiles"
 # abuild skips automatic check() for cross builds.
 abuild -d check

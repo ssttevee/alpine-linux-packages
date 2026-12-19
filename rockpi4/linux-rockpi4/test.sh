@@ -4,7 +4,29 @@ set -e
 python3 -B - "$(dirname "$0")" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
+from pathlib import Path
 from generate import merge
+
+here = Path(sys.argv[1])
+inputs = merge('', (here / 'rockpi4.config').read_text()).splitlines()
+inputs = {line for line in inputs if line.startswith('CONFIG_')}
+if len(inputs) != 18:
+    raise SystemExit('expected 18 explicit board selections')
+from check_config import requirements, check
+required = requirements()
+if len(required) != 31 or not inputs <= required:
+    raise SystemExit('expected 31 requirements including all board selections')
+check('\n'.join(required))
+for setting in required:
+    wrong = setting[:-1] + ('m' if setting.endswith('y') else 'y')
+    for replacement in ('', wrong, setting + '\n' + wrong):
+        try:
+            check('\n'.join(required - {setting}) + '\n' + replacement)
+        except SystemExit as error:
+            if setting not in str(error):
+                raise
+            continue
+        raise SystemExit(f'failed to enforce {setting}')
 
 if merge('# CONFIG_TEST is not set\n', 'CONFIG_TEST=m') != 'CONFIG_TEST=m\n':
     raise SystemExit('module selection was not applied')
@@ -33,8 +55,9 @@ expected=${2:-6.18.44-r0}
 python3 - "$expected" <<'PY'
 import hashlib, pathlib, sys
 baselines = {
-    '6.18.68-r0': '3a5013c28d4a09743767974639aba5f27e2188ee48d9109ec05b5fa8c0fdf0b12f5041d554fc17e994a32ef842e0eb938d79f3ac282c5e76bb77cf1592ad1ab2',
-    '6.18.44-r0': 'ed1e358fef92c71efbe5c03ea478fe8fe3bf954378874ae9858abafffa1e61ad5d52f8ed4bb31bce828f1cc6c0b4676f880a1890a790a697acb4e9761a2897be',
+    '7.3.9-r0': 'e4a9315c0b760d40146f98450ce7e8a075f00561aa98fee3a30375fb40ed427b15802bdfeb60edb14f3455cef3a547115ff60d046827446f1c16edaa135138d5',
+    '6.18.68-r0': 'cfed95f1c0e4d8e302715ea71fbf8e1d6167ecb33ec899f21201663d9e0269af0d331b52b0c9966ddb83d45dcb74b683bbf17a27ab3086246f4737d7d066c6e7',
+    '6.18.44-r0': '9d6b0f3290b58cc098b678375c9481b42da9e43d8d2f7d5eee0b4b22e09118c02bf6940334a8ec066eba2ad689f160a74e79ff4f0d38775102526a8c73c216a8',
 }
 config = pathlib.Path('rockpi4.aarch64.config').read_bytes()
 tail = (b'# Analog jack: the upstream 4B+ DT connects I2S0 to the ES8316 codec.\n'

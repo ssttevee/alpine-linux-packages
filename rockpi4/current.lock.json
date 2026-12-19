@@ -1,0 +1,7 @@
+{
+  "version": "3.24.4",
+  "linux-lts": {
+    "version": "7.3.9-r0",
+    "commit": "564463580712a9500e72fb1e2e6dc0fe6302e3f2"
+  }
+}
