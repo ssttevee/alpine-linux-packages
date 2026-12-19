@@ -5,9 +5,10 @@ import re
 import subprocess
 from pathlib import Path
 
-LOCK = Path(__file__).with_name('alpine.lock.json')
+DEFAULT_BRANCH = '3.25'
+LOCK = Path(__file__).with_name('alpine-3.25.lock.json')
 CURRENT = LOCK.with_name('current.lock.json')
-STABLE = {'3.24': LOCK, '3.25': LOCK.with_name('alpine-3.25.lock.json')}
+STABLE = {'3.24': LOCK.with_name('alpine.lock.json'), '3.25': LOCK}
 
 
 def branch(version):
@@ -58,7 +59,7 @@ def check(version, records, lock):
 
 
 def resolve(version, kernel):
-    series = '3.24' if version is None else branch(version)
+    series = DEFAULT_BRANCH if version is None else branch(version)
     if series not in STABLE:
         raise ValueError('unreviewed Alpine branch; review --candidate first')
     lock = json.loads(STABLE[series].read_text())

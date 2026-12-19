@@ -1,6 +1,11 @@
 #!/bin/sh
 # Usage: ./test.sh [new-output-directory]
 set -eu
+case ${ALPINE_VERSION-3.25.1} in
+	3.25.1) branch=3.25 ;;
+	3.24.4) branch=3.24 ;;
+	*) echo 'Unsupported ALPINE_VERSION' >&2; exit 2 ;;
+esac
 out=${1-}
 [ "$#" -le 1 ] || exit 2
 if [ -n "$out" ]; then
@@ -8,7 +13,7 @@ if [ -n "$out" ]; then
 	out=$(cd "$out" && pwd)
 fi
 cd "$(dirname "$0")"
-container=$(docker run --rm -d alpine:3.24 sleep 1200)
+container=$(docker run --rm -d "alpine:$branch" sleep 1200)
 trap 'docker rm -f "$container" >/dev/null' EXIT
 trap 'exit 1' INT TERM HUP
 for f in APKBUILD ROCKPi4.conf HiFi.conf mock-card.c check.sh; do

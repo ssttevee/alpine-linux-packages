@@ -8,6 +8,13 @@ if [[ $# -gt 1 || ( $# == 1 && $1 != --resolve-only ) ]]; then
     exit 2
 fi
 python3 -B test_resolve.py
+if [[ ! -v ALPINE_VERSION && ${KERNEL_TRACK-lts} == lts ]]; then
+    bash build.sh --check | python3 -c '
+import json, sys
+with open("alpine-3.25.lock.json") as lock:
+    if json.load(sys.stdin) != json.load(lock):
+        sys.exit("Unexpected default --check release")'
+fi
 resolve_release ${ALPINE_VERSION+"$ALPINE_VERSION"}
 if [[ ${1-} == --resolve-only ]]; then
     printf 'v%s linux-lts %s %s\n' "$branch" "$kernel_version" "$rev"

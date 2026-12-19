@@ -1,6 +1,6 @@
 # linux-rockpi4 (aarch64)
 
-Use the [package builder](../README.md) for a complete build or the no-kernel integration test. To compare the current recipe and the original control independently, run here with Git, Python 3.9+, sh and sha512sum:
+Use the [package builder](../README.md) for a complete build or the no-kernel integration test. To compare the Alpine 3.24.4 stable recipe and the original control independently, run here with Git, Python 3.9+, sh and sha512sum:
 
 ```sh
 set -e

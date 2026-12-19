@@ -27,7 +27,7 @@ lib/firmware/brcm/BCM43430A1.hcd.zst"
 Run from this directory. Only the recipe and test enter Docker; signing keys and outputs are discarded.
 
 ```sh
-tar cf - APKBUILD test.sh | docker run --rm -i alpine:3.24 sh -ec 'mkdir /test; cd /test; tar xf -; sh test.sh'
+tar cf - APKBUILD test.sh | docker run --rm -i alpine:3.25 sh -ec 'mkdir /test; cd /test; tar xf -; sh test.sh'
 ```
 
 The test builds for aarch64, verifies the APK, installs through the signed index with official dependencies, and compares the five payloads to the original SHA-512 values. It exercises the modloop copy operation, not image generation or hardware.
