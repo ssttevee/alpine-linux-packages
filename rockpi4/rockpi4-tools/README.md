@@ -17,6 +17,10 @@ On a matching Alpine host with the main repository available, authenticate the e
 
 A temporary Alpine 3.25.1 installation on eMMC verified all four existing mounts, the five-overlay plan and silent playback on analog and HDMI. The test did not apply overlays or verify header wiring.
 
+## Physical menu test
+
+On the Alpine 3.25.1 tools-enabled microSD image, `rockpi-config` set up LBU, selected `/home` and `/data`, and committed the configuration. After a cold boot, both directories were populated with test files. Adding `/srv` through the checklist left both existing mounts active and copied only `/srv`. After a second offline cold boot, `rockpi-config --check` verified all three ext4 binds. The existing files retained their inode numbers, permissions and contents, the migrated file matched, and the installed package inventory was unchanged. The root filesystem stayed in RAM. This did not test re-adoption or disabling a mapping.
+
 ## Check the active mounts
 
 Run `rockpi-config --check` as root after reboot, before starting applications. Exit 0 means every configured directory currently resolves to its intended read-write ext4 bind on the verified ROCKDATA partition. A nonzero result means persistence was not verified, including when nothing is configured. See [recovery](RECOVERY.md) before restarting or changing mounts. This command does not write a probe file, repair storage, monitor future changes or block boot.
