@@ -8,6 +8,15 @@ From this directory, with Docker and network access, run `sh test.sh /path/to/ne
 
 On a matching Alpine host with the main repository available, authenticate the exported public key independently before trusting it. Verify the package with `apk verify` using the trusted keys and install the exact local APK with `apk add /absolute/path/to/package.apk`. Keep the APK and its public key. On fresh diskless Alpine without a cache, APK refuses a local package by default. Either set up caching first, or for a temporary session use `apk add --force-non-repository /absolute/path/to/package.apk` with a verified signing key. This allows a nonpersistent install, not an untrusted signature. Ensure the main repository is available for dependencies. Before committing a diskless installation, verify the local APK and its dependencies are cached and the signing key is included in the saved configuration. Diskless installs are temporary until both the package cache and local configuration have been saved and verified. Do not rely on the menu being available for recovery.
 
+## Hardware and storage menus
+
+- `rockpi-pinout` shows the [40-pin header reference](PINOUT.md), not live mux settings. Check the board revision and electrical limits before wiring.
+- **Hardware → Configure interfaces** previews [I²C, PWM and SPI overlays](INTERFACES.md) against the installed DTB. These are opt-in boot settings, not runtime switches. The APK includes five compiled overlays from pinned, checksum-verified sources. Review the complete proposed list and conflicts before typing `OVERLAYS`.
+- **Hardware → Audio devices** reports [playback endpoints](AUDIO.md). The separate `TEST` confirmation opens them for silent PCM only. This needs optional `alsa-utils`; it does not adjust the mixer.
+- **Storage → Inspect existing ROCKDATA** runs a [read-only adoption plan](ADOPTION.md). It does not automatically reuse old files. See [directory migration](MOUNTS.md) for adding directories to an active, verified setup.
+
+A temporary Alpine 3.25.1 installation on eMMC verified all four existing mounts, the five-overlay plan and silent playback on analog and HDMI. The test did not apply overlays or verify header wiring.
+
 ## Check the active mounts
 
 Run `rockpi-config --check` as root after reboot, before starting applications. Exit 0 means every configured directory currently resolves to its intended read-write ext4 bind on the verified ROCKDATA partition. A nonzero result means persistence was not verified, including when nothing is configured. See [recovery](RECOVERY.md) before restarting or changing mounts. This command does not write a probe file, repair storage, monitor future changes or block boot.

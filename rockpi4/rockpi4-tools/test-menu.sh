@@ -32,6 +32,8 @@ fi
 printf '%s\n' "$name${*:+ $*}" >> "$t/log"
 case "$name $*" in
 	'rockpi-info ') echo 'Board details';;
+	'interfaces status') echo "Selected: ${pins-none}"; exit "${rc:-0}";;
+	'interfaces plan'*) echo 'Review pins'; echo 'CONFIRM TEST:123';;
 	'check-mounts ') echo 'Mount check result'; exit "${check_rc:-0}";;
 	'lbu include -l')
 		if [ -f "$t/confirmed" ] && [ -n "${late:-}" ]; then echo "$late"; fi
@@ -66,7 +68,7 @@ case "$name $*" in
 esac
 MOCK
 chmod +x "$t/mock"
-for cmd in dialog rockpi-info media create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu; do
+for cmd in dialog rockpi-info rockpi-pinout interfaces audio adopt-plan media create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu; do
 	ln -s mock "$t/$cmd"
 done
 export PATH="$t:$PATH"
@@ -89,6 +91,29 @@ run CANCEL
 no_write() {
 	if grep -E ' apply|^setup-|^lbu commit' "$t/log"; then exit 1; fi
 }
+run storage adopt back exit
+expect 'adopt-plan'
+no_write
+run hardware pinout back exit
+expect 'rockpi-pinout'
+run hardware audio back exit
+expect 'audio status'
+run hardware silence CANCEL back exit
+if grep -q 'audio silence' "$t/log"; then exit 1; fi
+run hardware silence TEST back exit
+expect 'audio silence'
+pins='spi2 i2c2' run hardware interfaces 'i2c2 spi2' back exit
+expect 'No changes' screens
+no_write
+pins='spi2 i2c2' run hardware interfaces 'i2c2 pwm0 spi2' OVERLAYS back exit
+expect 'interfaces apply TEST:123 spi2 i2c2 pwm0'
+pins=i2c7 run hardware interfaces '' CANCEL back exit
+expect 'interfaces plan'
+no_write
+pins=unknown run hardware interfaces i2c2 OVERLAYS back exit
+no_write
+run hardware interfaces '../oops' OVERLAYS back exit
+no_write
 run storage verify back exit
 expect 'verify Verify active mounts' screens
 expect 'Active mounts' screens

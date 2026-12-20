@@ -6,16 +6,17 @@ case ${ALPINE_VERSION:-3.25.1} in
     3.25.1) branch=3.25;; 3.24.4) branch=3.24;; *) exit 2;;
 esac
 [ "$#" -le 1 ] || exit 2
-tar cf - rockpi-config rockpi-info media configure-mounts create-partition check-mounts test-*.sh |
+scripts='rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan'
+tar cf - $scripts test-*.sh |
     docker run --rm -i --network none --read-only --cap-drop ALL --tmpfs /tmp:exec --user 65534:65534 "alpine:$branch" sh -ec '
         cd /tmp; tar xf -
         for t in test-*.sh; do sh "$t"; done'
 c=$(docker run -d --rm "alpine:$branch" sleep 900)
 trap 'docker rm -f "$c" >/dev/null' EXIT
 trap 'exit 1' INT TERM HUP
-tar cf - APKBUILD rockpi-config rockpi-info media configure-mounts create-partition check-mounts | docker exec -i "$c" sh -ec 'mkdir /src; cd /src; tar xf -'
+tar cf - APKBUILD $scripts | docker exec -i "$c" sh -ec 'mkdir /src; cd /src; tar xf -'
 docker exec -i "$c" sh -eu <<'BUILD'
-apk add -q --no-cache abuild
+apk add -q --no-cache abuild dtc
 adduser -D -G abuild builder
 export ABUILD_USERDIR=/home/builder/.abuild REPODEST=/home/builder/packages
 port=/home/builder/rockpi4/rockpi4-tools
@@ -35,8 +36,13 @@ for p in abuild gcc mkinitfs squashfs-tools fakeroot; do
     if apk --root /guest info -e "$p"; then exit 1; fi
 done
 apk add -q --no-cache "$1"
-for f in rockpi-config rockpi-info media configure-mounts create-partition check-mounts; do
-    case $f in rockpi-config|rockpi-info) dest=$(command -v "$f");; *) dest=/usr/libexec/rockpi4/$f;; esac
+for name in i2c2 i2c7 pwm0 pwm1 spi2; do
+    overlay=/usr/share/rockpi4/overlays/$name.dtbo
+    cmp "$overlay" "/guest$overlay"
+    fdtget -l "$overlay" / | grep -Fx fragment@0
+done
+for f in rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan; do
+    case $f in rockpi-config|rockpi-info|rockpi-pinout) dest=$(command -v "$f");; *) dest=/usr/libexec/rockpi4/$f;; esac
     test -x "$dest"; cmp "$dest" "/src/$f"; cmp "$dest" "/guest$dest"; sh -n "$dest"
 done
 rockpi-config --help

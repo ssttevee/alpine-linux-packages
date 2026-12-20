@@ -5,6 +5,7 @@ cd /
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
 helper=/usr/libexec/rockpi4/media
+checker=/usr/libexec/rockpi4/check-mounts
 owner=0
 group=0
 umask 077
@@ -62,7 +63,8 @@ added=
 for n do
     case " $selected " in *" $n "*) ;; *) added="$added $n";; esac
 done
-wanted=$*
+wanted=${selected}${added}
+wanted=${wanted# }
 trusted() {
     [ -d "$1" ] && [ ! -L "$1" ] || fail "unsafe /$1"
     if [ "${1##*/}" = root ]; then
@@ -101,10 +103,18 @@ case " $wanted " in
 esac
 number=$(cat "sys/class/block/${dev##*/}/dev")
 mounts() {
-    awk -v paths="mnt $wanted" -v dev="$dev" -v id="$number" -v mode="$1" '
-        BEGIN {n=split(paths,p," "); if(id!~/^[0-9]+:[0-9]+$/) bad=1}
+    awk -v paths="mnt $wanted" -v live="mnt $selected" -v dev="$dev" -v id="$number" -v mode="$1" '
+        BEGIN {
+            n=split(paths,p," ")
+            if(id!~/^[0-9]+:[0-9]+$/) bad=1
+            if(mode=="live") {
+                k=split(live,a," ")
+                for(i=1;i<=k;i++) verified["/" a[i]]=1
+            }
+        }
         NF<10 {bad=1; next}
         $5=="/" {roots++}
+        $5 in verified {next}
         $3==id || $(NF-1)==dev || $5=="/mnt" {
             count++
             if ($3!=id || $4!="/" || $5!="/mnt" || $(NF-2)!="ext4" || $(NF-1)!=dev ||
@@ -112,7 +122,7 @@ mounts() {
             next
         }
         {for(i=1;i<=n;i++) if ($5=="/" p[i] || index($5,"/" p[i] "/")==1) bad=1}
-        END {exit (bad || roots!=1 || count!=(mode=="off" ? 0 : 1))}
+        END {exit (bad || roots!=1 || count!=(mode=="off" || mode=="live" ? 0 : 1))}
     ' proc/self/mountinfo || fail 'unexpected mounts; use an offline maintenance boot'
 }
 idle() (
@@ -144,7 +154,22 @@ idle() (
         done
     done
 )
-mounts off
+verify_layout() {
+    if [ -z "$selected" ]; then
+        mounts off
+        return
+    fi
+    # The checker validates the configured binds; also reject extra p2
+    # aliases and mounts at or below any proposed new target.
+    "$checker" >/dev/null || fail 'existing mounts not verified; keep both copies intact'
+    mounts live
+    trusted mnt
+    for n in $selected; do
+        trusted "mnt/$n"
+        trusted "$n"
+    done
+}
+verify_layout
 idle
 lock=run/rockpi4-mounts
 mkdir "$lock" || fail 'another operation or stale lock'
@@ -178,15 +203,9 @@ snapshot() (
 )
 work=$PWD/$lock
 check_dest() {
+    if [ -n "$selected" ]; then verify_layout; fi
     for n in $added; do
         [ ! -L "mnt/$n" ] && [ ! -e "mnt/$n" ] || fail "/mnt/$n already exists; reconcile offline"
-    done
-    for n in $selected; do
-        trusted "mnt/$n"
-        trusted "$n"
-        snapshot "$n" > "$lock/local"
-        snapshot "mnt/$n" > "$lock/persisted"
-        cmp "$lock/local" "$lock/persisted" || fail "divergent /$n; reconcile offline"
     done
 }
 underlay() {
@@ -196,6 +215,10 @@ underlay() {
     [ -z "$entries" ] || fail '/mnt is not empty'
 }
 open_disk() {
+    if [ -n "$selected" ]; then
+        check_dest
+        return
+    fi
     underlay
     mount -t ext4 -o "$1,nodev,nosuid,noexec" "$dev" mnt
     mounted=yes
@@ -203,7 +226,9 @@ open_disk() {
     trusted mnt
     check_dest
 }
-close_disk() { umount mnt; mounted=no; underlay; }
+close_disk() {
+    if [ "$mounted" = yes ]; then umount mnt; mounted=no; underlay; fi
+}
 open_disk ro,noload
 close_disk
 block "$wanted" > "$lock/block"
@@ -221,6 +246,7 @@ for n in $added; do
 done
 hash=$(sha256sum < "$lock/state")
 token=$(printf 'MOUNT-%.16s' "$hash")
+if [ -n "$selected" ]; then echo "Keep verified mounts active: $selected"; fi
 echo "Copy to $dev (no overwrite):$added. Bind at next boot only."
 echo 'Boot assumes stable MMC numbering and empty underlying /mnt. Verify mounts before writes.'
 case " $wanted " in
@@ -263,7 +289,7 @@ for n in $added; do
 done
 sha256sum etc/fstab > "$lock/current"
 [ "$(awk 'NR==1' "$lock/state")" = "$(cat "$lock/current")" ] || fail 'fstab changed'
-underlay
+if [ -n "$selected" ]; then verify_layout; else underlay; fi
 mv -f "$tmp" etc/fstab
 tmp=
 echo 'Updated RAM fstab. Review and run lbu commit separately before reboot.'

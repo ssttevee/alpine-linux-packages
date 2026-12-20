@@ -10,7 +10,7 @@ case $#:${1-} in
 	1:--help|1:-h)
 		cat <<'EOF'
 Usage: rockpi-config [--help | --check]
-Open the ROCK Pi 4 dialog menu for board information, storage and Alpine setup.
+Open the ROCK Pi 4 menu for hardware, storage and Alpine setup.
 Review plans before typing the requested confirmation. Cancel goes back.
 Diskless settings are not saved automatically; review and commit with lbu.
 
@@ -70,6 +70,7 @@ preview() {
 	show 'Review proposed changes' "${text%"$last"}" || return
 	case ${backend##*/} in
 		create-partition) confirm 'Create and format the proposed partition?' CREATE || return;;
+		interfaces) confirm 'Write the reviewed boot configuration? Check wiring before rebooting. No automatic reboot.' OVERLAYS || return;;
 		configure-mounts)
 			check_policy "$*" || return
 			confirm "Apply these mounts? Commit separately with lbu.
@@ -143,10 +144,12 @@ OK previews changes; Cancel leaves everything unchanged." 0 0 4 "$@") || return
 storage() {
 	while action=$(ui --cancel-label Back --menu 'Storage & Persistence' 0 0 0 \
 		partition 'Create and format a data partition' \
+		adopt 'Inspect existing ROCKDATA (plan only)' \
 		mounts 'Review or change persistent mounts' \
 		verify 'Verify active mounts' back 'Back'); do
 		case $action in
 			partition) preview create-partition;;
+			adopt) report 'Existing ROCKDATA' "$helpers/adopt-plan";;
 			mounts) mounts;;
 			verify) report 'Active mounts' "$helpers/check-mounts";;
 			back) break;;
@@ -297,9 +300,66 @@ alpine() {
 	done
 }
 
-while choice=$(ui --cancel-label Exit --menu 'ROCK Pi 4 configuration' 0 0 0 \
-	info 'rockpi-info' storage 'Storage & Persistence' alpine 'Alpine setup' exit 'Exit'); do
+interfaces() {
+	if ! details=$("$helpers/interfaces" status 2>&1); then
+		show 'Interfaces unavailable' "$details"; return
+	fi
+	last=${details##*'
+'}
+	case $last in
+		'Selected: none') old=;;
+		'Selected: '?*) old=${last#Selected: };;
+		*) show 'Cannot read overlay selection' "$details"; return;;
+	esac
+	set --
+	for pin in i2c2 i2c7 spi2 pwm0 pwm1; do
+		case $pin in
+			i2c2) label='I2C on 27, 28 (check ID EEPROM)' ;;
+			i2c7) label='I2C on 3, 5 (3.0 V pull-ups)' ;;
+			spi2) label='SPI on 7, 29, 31, 33 (CSI/I2C6 conflict)' ;;
+			pwm0) label='PWM on 11 (VOP conflict)' ;;
+			pwm1) label='PWM on 13 (HDCP conflict)' ;;
+		esac
+		case " $old " in *" $pin "*) flag=on;; *) flag=off;; esac
+		set -- "$@" "$pin" "$label" "$flag"
+	done
+	selected=$(ui --title 'Hardware interfaces' --separate-output --checklist 'Configured for next boot, not necessarily active. Physical pin numbers. Check voltages and conflicts first. Space toggles; OK previews.' 0 0 5 "$@") || return
+	for group in "$old" "$selected"; do
+		seen=
+		for pin in $group; do
+			case $pin in i2c2|i2c7|spi2|pwm0|pwm1) ;; *) show 'Unknown interface' 'Nothing changed.'; return;; esac
+			case " $seen " in *" $pin "*) show 'Duplicate interface' 'Nothing changed.'; return;; esac
+			seen=${seen:+"$seen "}$pin
+		done
+	done
+	set --
+	for pin in $old $seen; do
+		case " $* " in *" $pin "*) continue;; esac
+		case " $seen " in *" $pin "*) set -- "$@" "$pin";; esac
+	done
+	if [ "$*" = "$old" ]; then show 'No changes' 'Boot configuration unchanged.'; return; fi
+	preview interfaces "$@"
+}
+
+hardware() {
+	while action=$(ui --cancel-label Back --menu 'Hardware' 0 0 0 \
+		pinout '40-pin header' status 'Interface status' interfaces 'Configure interfaces' \
+		audio 'Audio devices' silence 'Test silent PCM playback' back 'Back'); do
+		case $action in
+			pinout) report 'Header pinout' rockpi-pinout;;
+			status) report 'Interface status' "$helpers/interfaces" status;;
+			interfaces) interfaces;;
+			audio) report 'Audio devices' "$helpers/audio" status;;
+			silence) confirm 'Open playback devices with silence? Stop other playback first.' TEST && report 'Silent playback' "$helpers/audio" silence;;
+			back) break;;
+		esac
+	done
+}
+
+while choice=$(ui --cancel-label Exit --menu 'ROCK Pi 4 configuration' 0 0 5 \
+	info 'System information' hardware 'Hardware interfaces and audio' storage 'Storage & Persistence' alpine 'Alpine setup' exit 'Exit'); do
 	case $choice in
+		hardware) hardware;;
 		info) report rockpi-info rockpi-info;;
 		storage) storage;;
 		alpine) alpine;;

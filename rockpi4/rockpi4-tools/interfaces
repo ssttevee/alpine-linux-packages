@@ -1,0 +1,213 @@
+#!/bin/sh
+set -eu
+cd /
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+fail() { echo "interfaces: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail 'root required'
+action=${1-}
+case $action:$# in
+    status:1) ;;
+    plan:*) shift ;;
+    apply:1) fail 'missing confirmation';;
+    apply:*) confirmation=$2; shift 2 ;;
+    *) fail 'usage: interfaces status | plan [names...] | apply TOKEN [names...]';;
+esac
+exec 9>run/rockpi4-install.lock
+flock -n 9 || fail 'another storage operation is running'
+w=$(mktemp -d run/interfaces.XXXXXX)
+trap 'rm -rf "$w"' EXIT
+trap 'exit 1' HUP INT TERM
+medium=$(/usr/libexec/rockpi4/media boot)
+case $medium in
+    'mmcblk0p1 /media/mmcblk0p1'|'mmcblk1p1 /media/mmcblk1p1') ;;
+    *) fail 'unexpected boot medium';;
+esac
+mp=${medium#* }
+boot=.$mp/boot
+cfg=$boot/rockpi4.txt
+regular() { [ -f "$1" ] && [ ! -L "$1" ] || fail "expected file: $1"; }
+directory() { [ -d "$1" ] && [ ! -L "$1" ] || fail "expected directory: $1"; }
+directory "$boot"
+regular "$cfg"
+[ "$(stat -c %s "$cfg")" -le 4096 ] || fail 'configuration too large'
+cp "$cfg" "$w/original"
+# Reject NUL, non-ASCII and escape/continuation tricks before parsing.
+tr -cd '\012\015\040-\133\135-\176' < "$w/original" > "$w/text"
+cmp -s "$w/text" "$w/original" || fail 'unsupported configuration bytes'
+awk '
+    {sub(/\r$/, ""); if (/\r/) exit 1}
+    /^#/ || /^$/ {print; next}
+    !/^overlays=[a-z0-9]+( [a-z0-9]+)*$/ || seen++ {exit 1}
+' "$w/text" > "$w/comments" || fail 'unsupported boot configuration'
+names='i2c2 i2c7 pwm0 pwm1 spi2'
+validate() {
+    seen=''
+    for n do
+        case " $names " in *" $n "*) ;; *) fail 'unknown interface';; esac
+        case "$n" in ''|*' '*) fail 'expected individual names';; esac
+        case " $seen " in *" $n "*) fail 'duplicate interface';; esac
+        seen="${seen:+$seen }$n"
+    done
+}
+current=$(awk '/^overlays=/{sub(/\r$/, ""); print substr($0,10)}' "$w/text")
+# Split only the restricted alphabet above.
+validate $current
+echo "Selected: ${current:-none}"
+[ "$action" != status ] || exit 0
+validate "$@"
+desired=''
+for n in $names; do
+    case " $seen " in *" $n "*) desired="${desired:+$desired }$n";; esac
+done
+cp "$w/comments" "$w/new"
+if [ -n "$desired" ]; then echo "overlays=$desired" >> "$w/new"; fi
+[ "$(stat -c %s "$w/new")" -le 4096 ] || fail 'proposed configuration too large'
+pkg=usr/share/rockpi4/overlays
+dest=$boot/overlays
+tree=$boot/dtbs-rockpi4/rockchip
+base=$tree/rk3399-rock-pi-4b-plus.dtb
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+check_blob() {
+    regular "$1"
+    size=$(stat -c %s "$1")
+    [ "$size" -ge 40 ] && [ "$size" -le "$2" ] || fail 'bad FDT size'
+    header=$(od -An -tx1 -N8 "$1")
+    [ "$(printf '%s' "$header" | tr -d ' \n')" = "$(printf 'd00dfeed%08x' "$size")" ] || fail 'bad FDT header'
+}
+mount_state() {
+    awk -v mp="$mp" -v src="/dev/${medium%% *}" -v mode="$1" '
+        index($5,mp "/")==1 {exit 1}
+        $5==mp || $(NF-1)==src {
+            if (++count!=1 || $5!=mp || $4!="/" || $(NF-1)!=src || $(NF-2)!="vfat" ||
+                $6 !~ ("^" mode "(,|$)") || $NF !~ ("^" mode "(,|$)")) exit 1
+            sub(/^(ro|rw)/,"",$6)
+            print $1,$3,$6
+        }
+        END {if (count!=1) exit 1}
+    ' proc/self/mountinfo
+}
+mount_id=$(mount_state ro) || fail 'invalid boot mount'
+flags=${mount_id##* }
+rest=$flags
+while [ -n "$rest" ]; do
+    rest=${rest#,}
+    case ${rest%%,*} in
+        nosuid|nodev|noexec|noatime|nodiratime|relatime) ;;
+        *) fail 'unsupported mount flags';;
+    esac
+    rest=${rest#"${rest%%,*}"}
+done
+identity() {
+    cid=$(cat "sys/block/${medium%%p1 *}/device/cid")
+    case $cid in *[!a-f0-9]*|00000000000000000000000000000000) fail 'invalid card ID';; esac
+    [ "${#cid}" = 32 ] || fail 'missing card ID'
+    session=$(cat proc/sys/kernel/random/boot_id)
+    [ -n "$session" ] || fail 'missing boot ID'
+    printf '%s\n' "$medium" "$cid" "$session" "$mount_id"
+}
+# Only absent or byte-identical destinations can be used. Never replace a
+# user's DTBO, including a previously selected one, or delete unused files.
+snapshot() {
+    identity
+    directory "$boot/dtbs-rockpi4"
+    directory "$tree"
+    check_blob "$base" 524288
+    regular "$cfg"
+    cmp -s "$cfg" "$w/original" || fail 'configuration changed'
+    sha256sum "$cfg" "$base"
+    sha256sum < "$w/new"
+    if exists "$dest"; then directory "$dest"; echo present; fi
+    for n in $names; do
+        case " $current $desired " in *" $n "*) ;; *) continue;; esac
+        check_blob "$pkg/$n.dtbo" 262144
+        sha256sum "$pkg/$n.dtbo"
+        if exists "$dest/$n.dtbo"; then
+            regular "$dest/$n.dtbo"
+            cmp -s "$pkg/$n.dtbo" "$dest/$n.dtbo" || fail "conflicting $n.dtbo"
+            echo "installed $n"
+        else
+            case " $current " in *" $n "*) fail "missing active $n.dtbo";; esac
+        fi
+    done
+}
+snapshot > "$w/state"
+set --
+for n in $desired; do set -- "$@" "$pkg/$n.dtbo"; done
+if [ "$#" -gt 0 ]; then
+    fdtoverlay -i "$base" -o "$w/merged" "$@" || fail 'overlay validation failed'
+    check_blob "$w/merged" 524288
+fi
+digest=$(sha256sum < "$w/state")
+token=${digest%% *}
+[ "${#token}" = 64 ] || fail 'cannot compute token'
+echo "Target: $mp/boot/rockpi4.txt"
+echo "Proposed: ${desired:-none}"
+for n in $desired; do
+    if ! exists "$dest/$n.dtbo"; then echo "Install overlays/$n.dtbo"; fi
+done
+echo 'Back up configuration before replacement. Leave unused files in place.'
+echo 'Check 3.0 V wiring and exclusive pin use first; SPI2 conflicts with CSI and I2C6.'
+if [ "$action" = plan ]; then echo "CONFIRM $token"; exit 0; fi
+[ "$confirmation" = "$token" ] || fail 'confirmation mismatch; run plan again'
+if cmp -s "$w/original" "$w/new"; then echo 'No changes.'; exit 0; fi
+
+recheck() {
+    snapshot > "$w/now"
+    cmp -s "$w/state" "$w/now" || fail 'media or input changed'
+}
+remount() {
+    mount -o "remount,$1$flags" "/dev/${medium%% *}" "$mp"
+}
+finish() {
+    rc=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    sync || rc=1
+    if ! remount ro || ! restored=$(/usr/libexec/rockpi4/media boot) || [ "$restored" != "$medium" ] ||
+        ! actual=$(mount_state ro) || [ "$actual" != "$mount_id" ]; then
+        echo 'Cannot verify read-only boot mount; inspect immediately!' >&2
+        rc=1
+    fi
+    if [ "$rc" = 0 ]; then
+        cmp -s "$backup" "$w/original" && cmp -s "$cfg" "$w/new" || rc=1
+        for n in $desired; do cmp -s "$dest/$n.dtbo" "$pkg/$n.dtbo" || rc=1; done
+    fi
+    rm -rf "$w"
+    if [ "$rc" != 0 ]; then fail 'check boot files offline before rebooting'; fi
+    echo 'Verified. Changes take effect on the next boot.'
+    exit 0
+}
+verified_copy() {
+    cat "$1" > "$2"
+    sync
+    cmp -s "$1" "$2" || fail 'copy verification failed'
+}
+again=$(/usr/libexec/rockpi4/media boot)
+[ "$again" = "$medium" ] || fail 'boot medium changed'
+recheck
+# Arm cleanup even for a partially successful remount. Do not alter any
+# existing overlay. Publish the new selection only after all copies verify.
+trap finish EXIT
+remount rw
+actual=$(mount_state rw) || fail 'cannot verify writable mount'
+[ "$actual" = "$mount_id" ] || fail 'mount changed'
+recheck
+backup=$(mktemp "$cfg.bak.XXXXXX")
+verified_copy "$w/original" "$backup"
+echo "Backup: ${backup#.}"
+if [ -n "$desired" ] && ! exists "$dest"; then mkdir "$dest"; fi
+for n in $desired; do
+    file=$dest/$n.dtbo
+    if ! exists "$file"; then
+        tmp=$(mktemp "$dest/.install.XXXXXX")
+        verified_copy "$pkg/$n.dtbo" "$tmp"
+        ! exists "$file" || fail 'destination changed'
+        mv "$tmp" "$file"
+    fi
+    cmp -s "$pkg/$n.dtbo" "$file" || fail 'overlay readback failed'
+done
+tmp=$(mktemp "$cfg.new.XXXXXX")
+verified_copy "$w/new" "$tmp"
+cmp -s "$cfg" "$w/original" || fail 'configuration changed'
+mv "$tmp" "$cfg"

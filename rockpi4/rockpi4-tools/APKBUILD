@@ -1,26 +1,43 @@
 # Optional diskless setup utility. No installation hooks.
 pkgname=rockpi4-tools
-pkgver=0.2.0
-pkgrel=1
+pkgver=0.3.0
+pkgrel=0
 pkgdesc="ROCK Pi 4B+ information and interactive diskless storage setup"
 url="https://github.com/ssttevee/alpine-linux-packages"
 arch="noarch"
 license="MIT"
-depends="alpine-conf busybox dialog blkid partx e2fsprogs"
-source="check-mounts rockpi-info rockpi-config media create-partition configure-mounts"
+depends="alpine-conf busybox dialog blkid partx e2fsprogs dtc"
+makedepends="dtc"
+_overlays="i2c2 i2c7 pwm0 pwm1 spi2"
+_scripts="check-mounts rockpi-info rockpi-config media create-partition configure-mounts rockpi-pinout interfaces audio adopt-plan"
+source="$_scripts"
+for n in $_overlays; do
+    source="$source rockpi4-$n-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts::https://raw.githubusercontent.com/ssttevee/alpine-rockpi4/08a2d75d0836484a6f91f5b230bc68e8ffba2ae5/overlays/$n.dts"
+done
+build() {
+    local n
+    for n in $_overlays; do
+        dtc -@ -I dts -O dtb -o "$n.dtbo" "rockpi4-$n-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts"
+    done
+}
 builddir="$srcdir"
 
 check() {
 	local f
-	for f in $source; do sh -n "$f"; done
+	for f in $_scripts; do sh -n "$f"; done
 	sh rockpi-config --help
 }
 
 package() {
+    local n
+    for n in $_overlays; do
+        install -Dm644 "$n.dtbo" "$pkgdir/usr/share/rockpi4/overlays/$n.dtbo"
+    done
 	local f
 	install -Dm755 rockpi-info "$pkgdir/usr/bin/rockpi-info"
+	install -Dm755 rockpi-pinout "$pkgdir/usr/bin/rockpi-pinout"
 	install -Dm755 rockpi-config "$pkgdir/usr/sbin/rockpi-config"
-	for f in media create-partition configure-mounts check-mounts; do
+	for f in media create-partition configure-mounts check-mounts interfaces audio adopt-plan; do
 		install -Dm755 "$f" "$pkgdir/usr/libexec/rockpi4/$f"
 	done
 }
@@ -28,8 +45,17 @@ package() {
 sha512sums="
 54a7e78bc79a58ac7605a4609eda08eb0bf6413dec4e673d884d1ed8ed6e53e4e8b97004ead654c84dc65a38c5d8c67f74a1ca0980ac90d5ba0aa6047ed92720  check-mounts
 c1d028be11b6a418005fd882b55ac024d867f1617fc04c972e3b51316672ff5089bc2adabce4e5baf4d1d8e9d744443c7f5694e0558ca29762b43aa47b8c79db  rockpi-info
-ac048b94e7cd181feb57b38639493a8d8a9ce3c2001667ffd1d52e165bd68158d7b68df2c3aae9bb692a1a3d43bb076120b532751b9e24477b23163e50f3a4d7  rockpi-config
+2f6ec6a7ac6111fcd3e1b60b222c6fad992aaf4187070385c509229c52a8e531fc45ad9095939bf035c0fa7ed98c26d4eae50f5e473c288208467ff7d2a62b4a  rockpi-config
 e43a0c28e56fd723e5e82e1dfff11d8e6aa0f7ab1f6dcf2baaef55425f2c4375642cce6fc706054ff55addfe8b559c3af22a155efd4d1fdb7d839dcddc47a714  media
 e13e49dc410f92512ab7dd5428fb50ef801941d0386ab6d5df4a9b04a5341232fee0731493c012ac4963c1773834943a275fa505d0b3a5de03c07bae5679dd71  create-partition
-12744ff94734df49ad5fddeab11ad658ddc81d9198feaa055f5a4983da515f3004d3ed45ac42ef72856bfbc4bc022e3b5c20168563a77212d66686c46f9cc831  configure-mounts
+3c78617dfbeaaf445fc122e21101dedc273eff041d2c3596153316e89d3eae0bd8b32bed77add3c306f4e72d79dd0f034c1de0d05c52be503c32ca37fc0e2536  configure-mounts
+b816e33c424406150781384473d8655aa12130c361c7c239e6db3e85f6d7436a70536c0e6c2c3d29bfb5ec3ccf01a55f616f9d2cb591f648b05f0efe0d280918  rockpi-pinout
+23fb5e761bd68e58141301abc5ff2f5f773b8fd1e918ff021c429e0c58b803baf769012cfeb27a6b5da0df81dd397d0e7e6f63cf3d6f225bd11d51cb464d0bbf  interfaces
+e386d95f1f9b3c3d2a4a1e21dd8abde5b27a6f62dac4148a1999039c7fd4647cd597bd9f0db688124cff4664eb1b9c20db0c5ac94fcdbbd745b3530b7cbe6a5a  audio
+53fa8e24ae6164d868b6194c227c7e75e11849706f60516fc93d9f4da7f777cb635f7ceff07cb061d553b51c4ca41b282401fd99f63c4e31400b2f23b7d9a0eb  adopt-plan
+2ebf73c88bf1bafd753f84badc85d46d8a8180c4a2878b5d6968ea8b249fe57d705ed09ef6a1779e5fdc0a4e28a82e86c15c4c8d0abc19f6384d559b3f9480d7  rockpi4-i2c2-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts
+3df8812771d8d17bd753bda4fc8fa96eea476a40098dbb2b7ccaeba0d2f66f1bc0cb027df9e4ad23fb25390d1747909c68b384a24f4fd365e308c47206766e0c  rockpi4-i2c7-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts
+752bca3f1dfed75d60423e333daa1972e59fe897e6310c0a20ca1b896b384bd318db16dcdac8053cb4cb05e5c488ab7d972148b75581514f34508b7132163d82  rockpi4-pwm0-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts
+ad53e64f8265f94abcc83fa9bc970cf59024334df9416a1c8634c8ad40dd335790778bdcaa57004d5f0c22419bb1ddf630927c6a6f8536e5c093737bce230f94  rockpi4-pwm1-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts
+d8e4c5c0c0daffd7456067aa50e6b208c6309d3857490755f73e1c0500a1b8321ca9b9183dd5512c646e052f21d6918ad2ba75c72ba5e4ba771fff636c80c746  rockpi4-spi2-08a2d75d0836484a6f91f5b230bc68e8ffba2ae5.dts
 "

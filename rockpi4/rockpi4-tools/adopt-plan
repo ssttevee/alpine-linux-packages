@@ -1,0 +1,130 @@
+#!/bin/sh
+set -efu
+unset CDPATH
+cd /
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+helper=/usr/libexec/rockpi4/media
+owner=0
+group=0
+umask 077
+fail() { echo "adopt-plan: $*" >&2; exit 1; }
+[ "$#" = 0 ] || fail 'usage: adopt-plan (read-only; no arguments)'
+[ "$(id -u)" = "$owner" ] || fail 'run as root'
+identity=$("$helper" 2>/dev/null) || fail 'media verification failed'
+dev=$(printf '%s\n' "$identity" | awk '
+    NR!=1 || NF!=4 || $1!~/^mmcblk[01]p1$/ || $2!="/media/" $1 ||
+    $3!="/dev/" substr($1,1,7) "p2" || $4~/[^0-9a-f-]/ || $4!~/[1-9a-f]/ ||
+    $0!=$1 " " $2 " " $3 " " $4 || split($4,u,"-")!=5 || length(u[1])!=8 ||
+    length(u[2])!=4 || length(u[3])!=4 || length(u[4])!=4 || length(u[5])!=12 {exit 1}
+    {print $3}') || fail 'invalid media record'
+[ -n "$dev" ] || fail 'missing media record'
+number=$(cat "sys/class/block/${dev##*/}/dev" 2>/dev/null) || fail 'missing device number'
+lock=run/rockpi4-mounts
+probe=$lock/probe
+trusted() {
+    [ ! -L "$1" ] && [ -d "$1" ] || fail 'unsafe directory type'
+    meta=$(stat -c '%u:%g:%a' "$1" 2>/dev/null) || fail 'directory stat failed'
+    case $meta in "$owner:$group":[57][0145][0145]) ;; *) fail 'unsafe directory permissions';; esac
+    if [ "${1##*/}" = root ]; then
+        [ "$meta" = "$owner:$group:700" ] || fail '/root must be root:root 0700'
+    fi
+}
+empty() {
+    first=$(find "$1" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || fail 'directory inspection failed'
+    [ -z "$first" ] || fail "nonempty /$1; reconcile offline"
+}
+# Only accept stock noauto placeholders, simple pseudo-filesystems and boot FAT.
+config() {
+    trusted etc
+    trusted mnt
+    empty mnt
+    [ ! -L etc/fstab ] && [ -f etc/fstab ] || fail 'unsafe fstab'
+    case $(stat -c '%u:%g:%a' etc/fstab) in "$owner:$group":[46][04][04]) ;; *) fail 'unsafe fstab permissions';; esac
+    awk -v boot="${identity%% *}" '
+        /rockpi4 (mounts|end)|ROCKDATA/ {exit 1}
+        /^[[:space:]]*(#|$)/ {next}
+        NF<4 || NF>6 || /\\|\/\/|\/\.\.?($|\/|[[:space:]])/ || $2!~/^\// || $2=="/" || seen[$2]++ {exit 1}
+        $2~/^\/(mnt|root|home|srv|data|run|etc)(\/|$)/ || $4~/bind|move/ {exit 1}
+        $1=="/dev/cdrom" && $2=="/media/cdrom" && $3=="iso9660" && $4=="noauto,ro" {next}
+        $1=="/dev/usbdisk" && $2=="/media/usb" && $3=="vfat" && $4=="noauto,ro" {next}
+        $1=="/dev/" boot && $2=="/media/" boot && $3~/^(vfat|auto)$/ {next}
+        $1~/^(none|proc|sysfs|devpts|tmpfs|shm|devtmpfs)$/ && $3~/^(proc|sysfs|devpts|tmpfs|devtmpfs)$/ {next}
+        {exit 1}
+    ' etc/fstab || fail 'configured, conflicting or unsupported fstab; review offline'
+}
+mounts() {
+    awk -v id="$number" -v src="$dev" -v mp="/$probe" -v expected="$1" '
+        function ro(s) {return s~/^ro(,|$)/ && s!~/(^|,)rw(,|$)/}
+        BEGIN {if (id!~/^[0-9]+:[0-9]+$/) bad=1}
+        NF<10 || $(NF-3)!="-" || $3!~/^[0-9]+:[0-9]+$/ || $5!~/^\// {bad=1; next}
+        $5=="/" {roots++; if ($(NF-2)!="tmpfs") bad=1}
+        $3==id || $(NF-1)==src || $5==mp {
+            count++
+            if ($3!=id || $4!="/" || $5!=mp || $(NF-2)!="ext4" || $(NF-1)!=src ||
+                !ro($6) || !ro($NF) || $6!~/,nosuid(,|$)/ || $6!~/,nodev(,|$)/ || $6!~/,noexec(,|$)/) bad=1
+            next
+        }
+        $5~/^\/(mnt|root|home|srv|data|run\/rockpi4-mounts)(\/|$)/ {bad=1}
+        END {exit (bad || roots!=1 || count+0!=expected)}
+    ' proc/self/mountinfo || fail 'conflicting or unverified mounts'
+}
+trusted run
+mounts 0
+config
+mkdir "$lock" 2>/dev/null || fail 'busy or stale lock'
+mounted=no
+cleanup() {
+    trap '' HUP INT TERM
+    if [ "$mounted" = yes ]; then
+        umount "$probe" >/dev/null 2>&1 || fail 'unmount failed; inspect private probe and lock'
+    fi
+    rmdir "$probe" "$lock" 2>/dev/null || fail 'inspect private probe and lock'
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$probe" || fail 'cannot create probe'
+mounts 0
+[ "$("$helper" 2>/dev/null)" = "$identity" ] || fail 'media changed'
+# Defer termination until cleanup knows whether the mount succeeded.
+interrupted=no
+trap 'interrupted=yes' HUP INT TERM
+mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$dev" "$probe" >/dev/null 2>&1 || fail 'read-only mount failed'
+mounted=yes
+trap 'exit 1' HUP INT TERM
+[ "$interrupted" = no ] || fail 'interrupted'
+mounts 1
+trusted "$probe"
+# No recursion. Reject unexpected top-level entries, including migration debris.
+extra=$(find "$probe" -mindepth 1 -maxdepth 1 ! -name home ! -name root ! -name srv ! -name data ! -name lost+found -print -quit 2>/dev/null) || fail 'inspection failed'
+[ -z "$extra" ] || fail 'unrecognized layout; review offline'
+names=
+for name in lost+found home root srv data; do
+    present=$(find "$probe" -mindepth 1 -maxdepth 1 -name "$name" -print 2>/dev/null) || fail 'inspection failed'
+    [ -n "$present" ] || continue
+    trusted "$probe/$name"
+    if [ "$name" = lost+found ]; then
+        empty "$probe/$name"
+        continue
+    fi
+    if [ "$name" = data ]; then
+        [ -f sbin/mkmntdirs ] && [ -x sbin/mkmntdirs ] || fail '/data requires OpenRC mkmntdirs'
+        if [ ! -e data ] && [ ! -L data ]; then names="$names data"; continue; fi
+    fi
+    trusted "$name"
+    empty "$name"
+    names="$names $name"
+done
+[ -n "$names" ] || fail 'no supported directories'
+mounts 1
+trap '' HUP INT TERM
+trap - EXIT
+cleanup
+trap 'exit 1' HUP INT TERM
+mounts 0
+config
+[ "$("$helper" 2>/dev/null)" = "$identity" ] || fail 'media changed'
+echo 'Read-only ROCKDATA review. Nothing adopted; no apply operation.'
+printf 'Candidates:%s\n' "$names"
+echo 'Compare identity, accounts and backups offline before considering binds from /mnt.'
+echo 'Journal replay skipped; this view may be stale or inconsistent.'

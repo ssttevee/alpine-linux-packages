@@ -4,10 +4,19 @@ set -eu
 cd "$(dirname "$0")"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-sed -e 's|^cd /$|cd fixture|' -e 's|^helper=.*|helper=../media|' \
+sed -e "s|^cd /$|cd '$t/fixture'|" -e 's|^helper=.*|helper=../media|' \
+    -e 's|^checker=.*|checker=../check-mounts|' \
     -e 's|^export PATH=.*|export PATH="../bin:$PATH"|' -e "s/^owner=0$/owner=$(id -u)/" \
     -e "s/^group=0$/group=$(id -g)/" configure-mounts > "$t/check"
+sed -e "s|^cd /$|cd '$t/fixture'|" -e 's|^config=.*|config=../check|' \
+    -e "s/^owner=.*/owner=$(id -u):$(id -g)/" -e 's|stat -c|../fake-stat -c|g' check-mounts > "$t/check-mounts"
 cd "$t"
+cat > fake-stat <<'EOF'
+#!/bin/sh
+if [ "$2" = '%d:%i' ] && [ ! -e mismatch ]; then set -- "$1" "$2" "${3#mnt/}"; fi
+exec stat "$@"
+EOF
+chmod +x check check-mounts fake-stat
 mkdir bin fixture
 printf '#!/bin/sh\ncat identity\n' > media
 chmod +x media
@@ -105,9 +114,54 @@ cmp fixture/etc/fstab before
 echo new > fixture/home/later
 reject plan home data srv
 rm fixture/home/later
+reject plan home data srv
+mv fixture/mnt fixture/empty; mv fixture/disk fixture/mnt
+mi=fixture/proc/self/mountinfo
+cat >> "$mi" <<'EOF'
+2 1 179:2 / /mnt rw,nodev,nosuid - ext4 /dev/mmcblk0p2 rw
+3 1 179:2 /home /home rw,nodev,nosuid - ext4 /dev/mmcblk0p2 rw
+4 1 179:2 /data /data rw,nodev,nosuid - ext4 /dev/mmcblk0p2 rw
+EOF
+echo persistent > fixture/mnt/home/later
+echo untouched > fixture/mnt/data/old
+echo new > fixture/srv/file
+: > log
+sh check-mounts > out
+plan srv data home
+grep -Fx '# rockpi4 mounts home data srv' out
+grep -Fx 'Keep verified mounts active: home data' out
+cp "$mi" live
+for change in '2d' '3d' '4s|/data /data|/home /data|' '3s|nodev,||' '4p'; do
+    sed "$change" live > "$mi"
+    reject plan home data srv
+    reject apply "$token" home data srv
+done
+for extra in '0:8 / /srv' '0:8 / /srv/sub' '179:2 / /other'; do
+    cp live "$mi"
+    echo "5 1 $extra rw - ext4 unknown rw" >> "$mi"
+    reject plan home data srv
+done
+cp live "$mi"
+touch fixture/mismatch
+reject plan home data srv
+rm fixture/mismatch
+mkdir fixture/mnt/srv
+echo keep > fixture/mnt/srv/file
+reject apply "$token" home data srv
+[ "$(cat fixture/mnt/srv/file)" = keep ]
+rm -r fixture/mnt/srv
+ln -s missing fixture/mnt/srv
+reject plan home data srv
+rm fixture/mnt/srv
+cmp before fixture/etc/fstab
 plan home data srv
 sh check apply "$token" home data srv > out
-[ -d fixture/disk/srv ]
+cmp live "$mi"
+grep -Fxq '# rockpi4 mounts home data srv' fixture/etc/fstab
+cmp fixture/srv/file fixture/mnt/srv/file
+[ "$(cat fixture/mnt/home/later)" = persistent ]
+[ "$(cat fixture/mnt/data/old)" = untouched ]
+[ ! -s log ] && [ -d fixture/empty ] || exit 1
 awk 'done {print} /^# rockpi4 end$/ {done=1}' fixture/etc/fstab > after
 cmp trailing after
 [ "$(grep -c '^/dev/mmcblk0p2 ' fixture/etc/fstab)" = 1 ]
@@ -146,15 +200,20 @@ sh check apply "$token" root > out
 for side in fixture/root fixture/disk/root; do
     [ "$(stat -c %u:%g:%a "$side")" = "$(id -u):$(id -g):700" ]
 done
-chmod 750 fixture/root fixture/disk/root
+mv fixture/mnt fixture/empty; mv fixture/disk fixture/mnt
+cat >> "$mi" <<'EOF'
+2 1 179:2 / /mnt rw,nodev,nosuid - ext4 /dev/mmcblk1p2 rw
+3 1 179:2 /root /root rw,nodev,nosuid - ext4 /dev/mmcblk1p2 rw
+EOF
+chmod 750 fixture/root fixture/mnt/root
 reject plan root home
-chmod 700 fixture/root fixture/disk/root
+chmod 700 fixture/root fixture/mnt/root
 if [ "$(id -u)" = 0 ]; then
     for ids in 77:0 0:87; do
-        chown "$ids" fixture/root fixture/disk/root
+        chown "$ids" fixture/root fixture/mnt/root
         reject plan root home
     done
-    chown 0:0 fixture/root fixture/disk/root
+    chown 0:0 fixture/root fixture/mnt/root
 fi
 plan root home
 grep -q '/mnt/root /root none bind' fixture/etc/fstab
