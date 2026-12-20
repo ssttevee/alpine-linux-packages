@@ -6,15 +6,21 @@ helpers=/usr/libexec/rockpi4
 warning='Persistence is best-effort. Missing mounts can cause applications to write to RAM. Check mounts after reboot before starting writers.'
 case $#:${1-} in
 	0:) ;;
+	1:--check) exec "$helpers/check-mounts";;
 	1:--help|1:-h)
 		cat <<'EOF'
-Usage: rockpi-config [--help]
+Usage: rockpi-config [--help | --check]
 Open the ROCK Pi 4 dialog menu for board information, storage and Alpine setup.
 Review plans before typing the requested confirmation. Cancel goes back.
 Diskless settings are not saved automatically; review and commit with lbu.
+
+--check verifies active mounts without changing them. It exits nonzero if
+there are no managed mounts or verification fails. If you expected mounts,
+stop writers and save any RAM-only files before manual recovery. Check the
+data partition and /etc/fstab, then rerun --check before restarting writers.
 EOF
 		exit 0;;
-	*) echo 'Usage: rockpi-config [--help]' >&2; exit 2;;
+	*) echo 'Usage: rockpi-config [--help | --check]' >&2; exit 2;;
 esac
 command -v dialog >/dev/null || { echo 'rockpi-config requires dialog' >&2; exit 1; }
 
@@ -79,11 +85,33 @@ mounts() {
 		show 'Mount status unavailable' "$current"
 		return
 	fi
-	list=$(ui --title 'Persistent mounts' --inputbox "$current
+	if ! existing=$(printf '%s\n' "$current" | awk '
+		/^Selected: / {
+			count++
+			if ($0 != "Selected: none") {
+				if (NF < 2) exit 1
+				for (i=2; i<=NF; i++)
+					if ($i !~ /^(home|root|srv|data)$/ || seen[$i]++) exit 1
+			}
+			print substr($0,11)
+		}
+		END {if (count != 1) exit 1}'); then
+		show 'Mount status unavailable' "$current"
+		return
+	fi
+	[ "$existing" != none ] || existing=
+	set --
+	for name in home root srv data; do
+		case " $existing " in
+			*" $name "*) state=on;;
+			*) state=off;;
+		esac
+		set -- "$@" "$name" "/$name" "$state"
+	done
+	list=$(ui --title 'Persistent mounts' --separate-output --checklist "$current
 
-Type the complete desired list, including existing selections to keep.
-Choices: home root srv data (space separated).
-Leave blank to keep everything unchanged." 0 0) || return
+Space toggles directories. Keep existing mappings checked.
+OK previews changes; Cancel leaves everything unchanged." 0 0 4 "$@") || return
 	# Globbing is disabled; only literal, unique mount names are accepted.
 	set --
 	for name in $list; do
@@ -96,16 +124,31 @@ Leave blank to keep everything unchanged." 0 0) || return
 		esac
 		set -- "$@" "$name"
 	done
-	[ "$#" -gt 0 ] && preview configure-mounts "$@"
+	checked=$*
+	for name in $existing; do
+		case " $checked " in
+			*" $name "*) ;;
+			*) show 'Cannot remove mapping' "Removing /$name requires offline migration. Nothing changed."; return;;
+		esac
+	done
+	# Keep fstab order and append only newly checked directories.
+	set -- $existing
+	for name in $checked; do
+		case " $existing " in *" $name "*) continue;; esac
+		set -- "$@" "$name"
+	done
+	[ "$*" = "$existing" ] || preview configure-mounts "$@"
 }
 
 storage() {
 	while action=$(ui --cancel-label Back --menu 'Storage & Persistence' 0 0 0 \
 		partition 'Create and format a data partition' \
-		mounts 'Review or change persistent mounts' back 'Back'); do
+		mounts 'Review or change persistent mounts' \
+		verify 'Verify active mounts' back 'Back'); do
 		case $action in
 			partition) preview create-partition;;
 			mounts) mounts;;
+			verify) report 'Active mounts' "$helpers/check-mounts";;
 			back) break;;
 		esac
 	done

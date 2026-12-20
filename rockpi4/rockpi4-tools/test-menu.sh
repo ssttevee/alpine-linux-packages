@@ -23,12 +23,16 @@ if [ "$name" = dialog ]; then
 	[ "$reply" != CANCEL ] || exit 1
 	if [ "$reply" = COMMIT ] && [ -n "${drift:-}" ]; then echo '# changed' >> "$t/etc/fstab"; fi
 	if [ "$reply" = COMMIT ] || [ "$reply" = APPLY ]; then touch "$t/confirmed"; fi
-	printf '%s' "$reply"
+	case " $* " in
+		*' --separate-output --checklist '*) printf '%s' "$reply" | tr ' ' '\n';;
+		*) printf '%s' "$reply";;
+	esac
 	exit 0
 fi
 printf '%s\n' "$name${*:+ $*}" >> "$t/log"
 case "$name $*" in
 	'rockpi-info ') echo 'Board details';;
+	'check-mounts ') echo 'Mount check result'; exit "${check_rc:-0}";;
 	'lbu include -l')
 		if [ -f "$t/confirmed" ] && [ -n "${late:-}" ]; then echo "$late"; fi
 		echo "${included:-}"; exit "${policy_rc:-0}";;
@@ -51,7 +55,10 @@ case "$name $*" in
 		: > "$t/probed"
 		echo "${boot-mmcblk0p1 /media/mmcblk0p1}"
 		exit "${rc:-0}";;
-	'configure-mounts status') echo 'Selected: home srv'; exit "${rc:-0}";;
+	'configure-mounts status')
+		echo 'Media identity'
+		echo "Selected: ${selected-home srv}"
+		exit "${rc:-0}";;
 	'create-partition plan'|'configure-mounts plan '*)
 		echo 'Review this preview'
 		echo "${plan-CONFIRM TEST:123}"
@@ -59,7 +66,7 @@ case "$name $*" in
 esac
 MOCK
 chmod +x "$t/mock"
-for cmd in dialog rockpi-info media create-partition configure-mounts setup-lbu setup-apkcache lbu; do
+for cmd in dialog rockpi-info media create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu; do
 	ln -s mock "$t/$cmd"
 done
 export PATH="$t:$PATH"
@@ -82,6 +89,28 @@ run CANCEL
 no_write() {
 	if grep -E ' apply|^setup-|^lbu commit' "$t/log"; then exit 1; fi
 }
+run storage verify back exit
+expect 'verify Verify active mounts' screens
+expect 'Active mounts' screens
+expect 'Mount check result' screens
+[ "$(cat "$t/log")" = check-mounts ]
+check_rc=1 run storage verify back exit
+expect 'Active mounts - failed' screens
+expect 'Mount check result' screens
+no_write
+for code in 0 1 7; do
+	: > "$t/screens"; : > "$t/log"
+	actual=0
+	output=$(check_rc=$code sh "$t/menu" --check) || actual=$?
+	[ "$actual" = "$code" ] && [ "$output" = 'Mount check result' ] || exit 1
+	[ ! -s "$t/screens" ]
+	[ "$(cat "$t/log")" = check-mounts ]
+done
+sh "$t/menu" --help > "$t/help"
+expect '--check' help
+expect 'nonzero' help
+expect 'no managed mounts' help
+expect 'manual recovery' help
 run storage partition CANCEL
 expect 'create-partition plan'
 expect 'Review this preview' screens
@@ -98,15 +127,34 @@ no_write
 run storage partition CREATE
 expect 'Type CREATE' screens
 expect 'create-partition apply TEST:123'
+selected='home data' run storage mounts CANCEL
+expect '--separate-output --checklist' screens
+expect 'home /home on root /root off srv /srv off data /data on' screens
+no_write
+selected=none run storage mounts 'root data' APPLY
+expect 'home /home off root /root off srv /srv off data /data off' screens
+expect 'configure-mounts apply TEST:123 root data'
 for input in '' CANCEL 'root *' 'srv srv' ' '; do
 	run storage mounts "$input" TEST:123
 	expect 'Selected: home srv' screens
 	[ "$(cat "$t/log")" = 'configure-mounts status' ]
 done
+for input in '' 'home root'; do
+	selected='home data' run storage mounts "$input" APPLY
+	expect 'offline migration' screens
+	[ "$(cat "$t/log")" = 'configure-mounts status' ]
+done
+selected='data home' run storage mounts 'home root srv data' APPLY
+expect 'configure-mounts apply TEST:123 data home root srv'
+selected='data home' run storage mounts 'home data' APPLY
+[ "$(cat "$t/log")" = 'configure-mounts status' ]
+selected='' run storage mounts home APPLY
+expect 'Mount status unavailable' screens
+no_write
 rc=1 run storage mounts home APPLY
 no_write
 run storage mounts 'home root srv data' CANCEL
-expect 'configure-mounts plan home root srv data'
+expect 'configure-mounts plan home srv root data'
 no_write
 run storage mounts 'home srv data' TEST:123
 no_write
@@ -177,11 +225,14 @@ for path in etc /etc/fstab 'etc/*'; do
 	expect 'LBU policy' screens
 	no_write
 done
-included='root/.ssh' run storage mounts 'home root' APPLY
+included='root/.ssh' run storage mounts 'home root srv' APPLY
+expect 'LBU policy' screens
 no_write
-excluded=etc/fstab run storage mounts data APPLY
+excluded=etc/fstab run storage mounts 'home srv data' APPLY
+expect 'LBU policy' screens
 no_write
-late='data/file' run storage mounts data APPLY
+late='data/file' run storage mounts 'home srv data' APPLY
+expect 'LBU policy' screens
 no_write
 late='home/file' run alpine commit COMMIT
 no_write

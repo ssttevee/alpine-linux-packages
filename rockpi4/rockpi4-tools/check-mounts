@@ -1,0 +1,47 @@
+#!/bin/sh
+# Read-only, point-in-time check in the caller's mount namespace.
+set -efu
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd /
+config=/usr/libexec/rockpi4/configure-mounts
+owner=0:0
+fail() {
+    echo "NOT VERIFIED: $*" >&2
+    echo 'Stop writers. Changes may be in RAM. Preserve both copies before rebooting.' >&2
+    exit 1
+}
+[ $# = 0 ] || fail 'unexpected arguments'
+# status verifies the live media, UUID and exact managed fstab block.
+state=$("$config" status 2>/dev/null) || fail 'check boot media, ROCKDATA identity and /etc/fstab as root'
+record=$(printf '%s\n' "$state" | awk 'NR==1 && NF==4 {print $3}')
+case $record in /dev/mmcblk[01]p2) ;; *) fail 'unexpected data device';; esac
+names=$(printf '%s\n' "$state" | awk 'NR==2 && /^Selected: / {print substr($0,11)} END {if(NR!=2) exit 1}') || fail 'invalid selection'
+case $names in none|'') fail 'no configured persistent directories';; esac
+id=$(cat "sys/class/block/${record##*/}/dev") || fail 'data device disappeared'
+for n in $names; do case $n in home|root|data|srv) ;; *) fail 'invalid selection';; esac; done
+awk -v dev="$record" -v id="$id" -v names="mnt $names" '
+    BEGIN {n=split(names,p," "); if(id!~/^[0-9]+:[0-9]+$/) exit 1}
+    function has(opts,key){return ("," opts ",") ~ ("," key ",")}
+    NF<10 {bad=1; next}
+    {for(i=1;i<=n;i++) {
+        path="/" p[i]
+        if(index($5,path "/")==1) {print path ": nested mount"; bad=1}
+        if($5!=path) continue
+        seen[i]++
+        if($3!=id || $4!=(i==1?"/":path) || $(NF-2)!="ext4" || $(NF-1)!=dev ||
+           !has($6,"rw") || !has($NF,"rw") || !has($6,"nosuid") || !has($6,"nodev")) {
+            print path ": unexpected source, mount root or flags"; bad=1
+        }
+    }}
+    END {for(i=1;i<=n;i++) if(seen[i]!=1){print "/" p[i] ": missing or stacked mount"; bad=1}; if(bad) exit 1}
+' proc/self/mountinfo || fail 'mount table does not match configuration'
+for n in $names; do
+    [ -d "$n" ] && [ ! -L "$n" ] && [ -d "mnt/$n" ] && [ ! -L "mnt/$n" ] || fail "unsafe /$n"
+    src=$(stat -c '%d:%i' "mnt/$n") || fail "cannot inspect /mnt/$n"
+    [ "$(stat -c '%d:%i' "$n")" = "$src" ] || fail "wrong backing directory for /$n"
+    if [ "$n" = root ]; then
+        [ "$(stat -c '%u:%g:%a' root)" = "$owner:700" ] || fail 'unsafe /root permissions'
+    fi
+done
+[ "$("$config" status 2>/dev/null)" = "$state" ] || fail 'configuration or device changed'
+for n in $names; do printf '/%s: verified on %s (ext4, rw)\n' "$n" "$record"; done
