@@ -9,7 +9,11 @@ trap 'rm -rf "$t"' EXIT
 sed -e 's|^cd /$|cd fixture|' -e 's|^helper=.*|helper=../media|' \
     -e 's|^export PATH=.*|export PATH="../bin:$PATH"|' -e "s/^owner=0$/owner=$(id -u)/" \
     -e "s/^group=0$/group=$(id -g)/" adopt-plan > "$t/check"
+sed -e 's|^cd /$|cd fixture|' -e 's|^helper=.*|helper=../media|' \
+    -e "s/^owner=0$/owner=$(id -u)/" configure-mounts > "$t/reader"
 cd "$t"
+grep -qx 'cd fixture' reader
+grep -qx 'helper=../media' reader
 grep -qx 'cd fixture' check
 grep -qx 'helper=../media' check
 grep -qx 'export PATH="../bin:$PATH"' check
@@ -17,6 +21,7 @@ mkdir bin
 cat > media <<'EOF'
 #!/bin/sh
 [ "$#" = 0 ] && [ ! -e bad ] || exit 1
+if [ -e late ] && [ -n "$(find etc -name '.fstab.*')" ]; then touch home/.PRIVATE; fi
 cat identity
 EOF
 cat > bin/mount <<'EOF'
@@ -74,6 +79,9 @@ reset; sed -i 's|/dev/mmcblk0|/dev/mmcblk1|' fixture/identity; pre
 reset; chmod 777 fixture/run; pre
 reset; touch fixture/mnt/.PRIVATE; pre
 reset; chmod 666 fixture/etc/fstab; pre
+for dest in /alias /var/tmp /run; do
+    reset; ln -s home fixture/alias; echo "tmpfs $dest tmpfs rw 0 0" >> fixture/etc/fstab; pre
+done
 for entry in '# rockpi4 mounts home' 'foo /home/PRIVATE tmpfs rw 0 0' \
     '/mnt/root /else none bind 0 0' "UUID=$uuid /else ext4 rw 0 0" \
     'LABEL=ROCKDATA /else ext4 rw 0 0' '/dev/mmcblk0p2 /else ext4 rw 0 0' \
@@ -105,4 +113,55 @@ reset; mkdir fixture/disk/root fixture/disk/srv fixture/disk/lost+found
 printf '%s\n' '/dev/cdrom /media/cdrom iso9660 noauto,ro 0 0' '/dev/usbdisk /media/usb vfat noauto,ro 0 0' '/dev/mmcblk0p1 /media/mmcblk0p1 vfat ro 0 0' >> fixture/etc/fstab
 sh check > out
 grep -Fx 'Candidates: home root srv data' out
+reset
+cat > block <<EOF
+# rockpi4 mounts home data
+# ROCKDATA $uuid
+/dev/mmcblk0p2 /mnt ext4 nodev,nosuid 0 0
+/mnt/home /home none bind 0 0
+/mnt/data /data none bind 0 0
+# rockpi4 end
+EOF
+sh check plan > out || { echo 'Eligible plan refused' >&2; exit 1; }
+sed -n '/^# rockpi4 mounts /,/^# rockpi4 end$/p' out | cmp - block
+token=$(awk '/^CONFIRM / {print $2}' out)
+printf '%s\n' "$token" | grep -Eq '^ADOPT-[0-9a-f]{16}$'
+[ "$(cat fixture/etc/fstab)" = '# unrelated' ]
+[ ! -e fixture/run/rockpi4-mounts ]
+cat fixture/etc/fstab block > expected
+sh check apply "$token" > out || { echo 'Eligible apply refused' >&2; exit 1; }
+cmp expected fixture/etc/fstab
+[ "$(stat -c %a fixture/etc/fstab)" = 600 ]
+[ "$(cat log)" = "$(printf 'mount\numount\nmount\numount')" ]
+[ ! -e fixture/run/rockpi4-mounts ]
+[ ! -e fixture/data ]
+[ -f fixture/disk/home/.PRIVATE ]
+sh reader status > out
+grep -Fx 'Selected: home data' out
+reject apply "$token"
+cmp expected fixture/etc/fstab
+reset; printf '# truncated' > fixture/etc/fstab; pre plan
+reset; ln fixture/etc/fstab fixture/copy; pre plan
+reset; echo '3 1 0:6 / /etc rw - ext4 /dev/other rw' >> fixture/proc/self/mountinfo; pre plan
+reset; echo '3 1 0:6 / /etc/fstab rw - tmpfs tmpfs rw' >> fixture/proc/self/mountinfo; pre plan
+reset; pre apply; pre plan home; pre apply "$token" data
+for fault in stale uuid duplicate layout mode ram hidden late busy; do
+    reset
+    sh check plan > out
+    token=$(awk '/^CONFIRM / {print $2}' out)
+    case $fault in
+        stale) echo '# changed' >> fixture/etc/fstab;;
+        uuid) sed -i 's/abc$/def/' fixture/identity;;
+        duplicate) cp fixture/identity id; cat id >> fixture/identity;;
+        layout) mkdir fixture/disk/srv;;
+        mode) chmod 755 fixture/disk/home;;
+        ram) chmod 755 fixture/home;;
+        hidden) touch fixture/home/.PRIVATE;;
+        late|busy) touch "fixture/$fault";;
+    esac
+    cp fixture/etc/fstab before
+    reject apply "$token"
+    cmp before fixture/etc/fstab
+    [ -z "$(find fixture/etc -name '.fstab.*')" ]
+done
 echo 'adoption plan fixtures passed'

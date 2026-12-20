@@ -34,6 +34,7 @@ case "$name $*" in
 	'rockpi-info ') echo 'Board details';;
 	'interfaces status') echo "Selected: ${pins-none}"; exit "${rc:-0}";;
 	'interfaces plan'*) echo 'Review pins'; echo 'CONFIRM TEST:123';;
+	'adopt-plan plan') echo '# rockpi4 mounts home data'; echo 'CONFIRM ADOPT-0123456789abcdef';;
 	'check-mounts ') echo 'Mount check result'; exit "${check_rc:-0}";;
 	'lbu include -l')
 		if [ -f "$t/confirmed" ] && [ -n "${late:-}" ]; then echo "$late"; fi
@@ -68,7 +69,7 @@ case "$name $*" in
 esac
 MOCK
 chmod +x "$t/mock"
-for cmd in dialog rockpi-info rockpi-pinout interfaces audio adopt-plan media create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu; do
+for cmd in dialog rockpi-info rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu media create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu; do
 	ln -s mock "$t/$cmd"
 done
 export PATH="$t:$PATH"
@@ -91,8 +92,22 @@ run CANCEL
 no_write() {
 	if grep -E ' apply|^setup-|^lbu commit' "$t/log"; then exit 1; fi
 }
-run storage adopt back exit
+run storage inspect back exit
 expect 'adopt-plan'
+no_write
+run storage adopt CANCEL back exit
+expect 'adopt-plan plan'
+no_write
+run storage adopt ADOPT back exit
+expect 'adopt-plan apply ADOPT-0123456789abcdef'
+included='home/user' run storage adopt ADOPT back exit
+no_write
+run storage detach back exit
+expect 'detach-plan'
+run storage install back exit
+expect 'installer'
+run system exit
+expect 'system-menu'
 no_write
 run hardware pinout back exit
 expect 'rockpi-pinout'

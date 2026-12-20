@@ -6,7 +6,7 @@ case ${ALPINE_VERSION:-3.25.1} in
     3.25.1) branch=3.25;; 3.24.4) branch=3.24;; *) exit 2;;
 esac
 [ "$#" -le 1 ] || exit 2
-scripts='rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan'
+scripts='rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu'
 tar cf - $scripts test-*.sh |
     docker run --rm -i --network none --read-only --cap-drop ALL --tmpfs /tmp:exec --user 65534:65534 "alpine:$branch" sh -ec '
         cd /tmp; tar xf -
@@ -41,7 +41,10 @@ for name in i2c2 i2c7 pwm0 pwm1 spi2; do
     cmp "$overlay" "/guest$overlay"
     fdtget -l "$overlay" / | grep -Fx fragment@0
 done
-for f in rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan; do
+writer=/usr/libexec/rockpi4/install-emmc.sh
+test -x "$writer"; cmp "$writer" "/guest$writer"; sh -n "$writer"
+echo "c294010075cfb080b59050493206f4768e7c8d88df19bf074fe3d0c431b003d4  $writer" | sha256sum -c -
+for f in rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu; do
     case $f in rockpi-config|rockpi-info|rockpi-pinout) dest=$(command -v "$f");; *) dest=/usr/libexec/rockpi4/$f;; esac
     test -x "$dest"; cmp "$dest" "/src/$f"; cmp "$dest" "/guest$dest"; sh -n "$dest"
 done

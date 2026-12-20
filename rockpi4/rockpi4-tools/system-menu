@@ -1,0 +1,57 @@
+#!/bin/sh
+set -f
+unset DIALOGOPTS ROOT LIBDIR
+[ "$#" -eq 0 ] || exit 2
+command -v dialog >/dev/null || { echo 'Alpine setup requires dialog' >&2; exit 1; }
+
+ui() {
+	dialog --stdout --backtitle 'ROCK Pi 4 | Alpine setup' "$@"
+}
+
+while choice=$(ui --cancel-label Back --menu 'Choose an Alpine setup utility' 0 0 0 \
+	hostname 'Hostname' \
+	interfaces 'Networking (interfaces)' \
+	timezone 'Time zone' \
+	ntp 'Time synchronization (NTP)' \
+	sshd 'SSH server' \
+	apkrepos 'APK repositories'); do
+	case $choice in
+		hostname) tool=setup-hostname;;
+		interfaces) tool=setup-interfaces;;
+		timezone) tool=setup-timezone;;
+		ntp) tool=setup-ntp;;
+		sshd) tool=setup-sshd;;
+		apkrepos) tool=setup-apkrepos;;
+		*) exit 1;;
+	esac
+	if ! command -v "$tool" >/dev/null; then
+		ui --msgbox "$tool is unavailable. Check alpine-conf." 0 0
+		continue
+	fi
+	if [ "$(id -u)" != 0 ]; then
+		ui --msgbox 'Run rockpi-config as root to change system settings.' 0 0
+		continue
+	fi
+	warning=''
+	case $choice in
+		interfaces|sshd) warning='This can disconnect remote sessions. Have a local console ready.
+
+';;
+	esac
+	answer=$(ui --title "$tool" --inputbox "${warning}Alpine may change files, install packages or start services immediately.
+
+Diskless: review lbu status afterwards. Nothing is committed automatically.
+
+Type RUN to launch $tool or Cancel to go back." 0 0) || continue
+	[ "$answer" = RUN ] || continue
+	# Leave the terminal to Alpine; never capture or replay its prompts.
+	if "$tool"; then
+		message="$tool exited successfully."
+	else
+		message="$tool exited with status $?. Check for partial changes."
+	fi
+	ui --msgbox "$message
+
+Diskless: review lbu status before deciding whether to run lbu commit." 0 0
+done
+exit 0

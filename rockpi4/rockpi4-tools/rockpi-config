@@ -71,6 +71,10 @@ preview() {
 	case ${backend##*/} in
 		create-partition) confirm 'Create and format the proposed partition?' CREATE || return;;
 		interfaces) confirm 'Write the reviewed boot configuration? Check wiring before rebooting. No automatic reboot.' OVERLAYS || return;;
+		adopt-plan)
+			check_policy 'home data root srv' || return
+			confirm "Use existing ROCKDATA trees at next boot? Verify backups, user IDs and ownership first. Only RAM fstab changes; commit separately. $warning" ADOPT || return
+			check_policy 'home data root srv' || return;;
 		configure-mounts)
 			check_policy "$*" || return
 			confirm "Apply these mounts? Commit separately with lbu.
@@ -144,12 +148,17 @@ OK previews changes; Cancel leaves everything unchanged." 0 0 4 "$@") || return
 storage() {
 	while action=$(ui --cancel-label Back --menu 'Storage & Persistence' 0 0 0 \
 		partition 'Create and format a data partition' \
-		adopt 'Inspect existing ROCKDATA (plan only)' \
+		inspect 'Inspect existing ROCKDATA (read only)' \
+		adopt 'Reattach existing directories after reinstall' \
+		detach 'Review removal requirements (read only)' \
 		mounts 'Review or change persistent mounts' \
-		verify 'Verify active mounts' back 'Back'); do
+		verify 'Verify active mounts' install 'Install to eMMC from pristine SD' back 'Back'); do
 		case $action in
 			partition) preview create-partition;;
-			adopt) report 'Existing ROCKDATA' "$helpers/adopt-plan";;
+			inspect) report 'Existing ROCKDATA' "$helpers/adopt-plan";;
+			adopt) preview adopt-plan;;
+			detach) report 'Removal review' "$helpers/detach-plan";;
+			install) "$helpers/installer";;
 			mounts) mounts;;
 			verify) report 'Active mounts' "$helpers/check-mounts";;
 			back) break;;
@@ -356,9 +365,10 @@ hardware() {
 	done
 }
 
-while choice=$(ui --cancel-label Exit --menu 'ROCK Pi 4 configuration' 0 0 5 \
-	info 'System information' hardware 'Hardware interfaces and audio' storage 'Storage & Persistence' alpine 'Alpine setup' exit 'Exit'); do
+while choice=$(ui --cancel-label Exit --menu 'ROCK Pi 4 configuration' 0 0 6 \
+	info 'System information' hardware 'Hardware interfaces and audio' storage 'Storage & Persistence' alpine 'Alpine setup' system 'System and network settings' exit 'Exit'); do
 	case $choice in
+		system) "$helpers/system-menu";;
 		hardware) hardware;;
 		info) report rockpi-info rockpi-info;;
 		storage) storage;;
