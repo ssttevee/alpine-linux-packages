@@ -10,14 +10,14 @@ ALPINE_VERSION=3.24.4 bash rockpi4/build.sh "$PWD/board-input-3.24"
 
 Use a **new directory** with an existing parent. A full kernel build takes substantial Docker disk space and runs ten compiler jobs. No ARM emulation, local aports clone, signing credentials or device access is needed. The builders receive selected files over stdin, not a mounted checkout. Docker may cache toolchain images; build inputs are downloaded afresh. Alpine images and package mirrors track branch updates, so this is not a bit-for-bit snapshot.
 
-By default (`KERNEL_TRACK=lts`), `linux-rockpi4` matches the **version and pkgrel** of `linux-lts` in the selected release's signed aarch64 stable main index. It never prefers edge. The reviewed releases are [3.25.1](alpine-3.25.lock.json) (default, `7.3.9-r0`) and [3.24.4](alpine.lock.json) (explicit, `6.18.68-r0`). Here `lts` names Alpine's package, not an upstream support guarantee.
+By default (`KERNEL_TRACK=lts`), `linux-rockpi4` matches the **version and pkgrel** of `linux-lts` in the selected release's signed aarch64 stable main index. It never prefers edge. The reviewed releases are [3.25.1](alpine-3.25.lock.json) (default, `7.3.10-r0`) and [3.24.4](alpine.lock.json) (explicit, `6.18.68-r0`). Here `lts` names Alpine's package, not an upstream support guarantee.
 
 The default build produces the following files. The optional 3.24.4 `current` build uses the same kernel APK filename but a different aports commit. Keep their outputs separate.
 
 ```text
 keys/       # three disposable signers' public keys, original filenames
 aarch64/
-  linux-rockpi4-7.3.9-r0.apk
+  linux-rockpi4-7.3.10-r0.apk
   rockpi4b-plus-firmware-1.0.0-r1.apk
   u-boot-rockpi4-2026.07-r2.apk
 ```
@@ -26,7 +26,7 @@ Keep these together as input to a separate image builder. The script verifies si
 
 ## Optional current kernel (3.24.4 only)
 
-Alpine 3.25.1 already supplies 7.3.9 in stable and rejects `current` before querying edge. For RK3399 HEVC decoding, opt into the separately pinned `current` recipe, 7.3.9. Only the kernel recipe comes from edge; the toolchain container, firmware, U-Boot and image userspace stay on Alpine 3.24. The package name `linux-lts` in edge does not imply upstream longterm support. Both use the same board configuration, without extra board kernel patches.
+Alpine 3.25.1 already supplies `7.3.10-r0` in stable and rejects `current` before querying edge. For RK3399 HEVC decoding on 3.24.4, opt into the separately pinned `current` recipe, `7.3.10-r0`. Only the kernel recipe comes from edge; the toolchain container, firmware, U-Boot and image userspace stay on Alpine 3.24. The package name `linux-lts` in edge does not imply upstream longterm support. Both use the same board configuration, without extra board kernel patches.
 
 ```bash
 KERNEL_TRACK=current bash rockpi4/build.sh --check 3.24.4
