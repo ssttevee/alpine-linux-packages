@@ -1,14 +1,18 @@
 pkgname=rockpi4b-plus-firmware
 pkgver=1.0.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Ampak AP6212 firmware aliases and Bluetooth patch for Radxa ROCK Pi 4B Plus"
 url="https://github.com/radxa/rkwifibt"
 arch="noarch"
-license="custom:proprietary"
+license="custom:Rockchip"
 depends="linux-firmware-brcm linux-firmware-cypress"
 options="!check" # test.sh checks the installed APK with its firmware dependencies
 _commit=b61a1e8499a4f1956ef417cbcfaa6c2cf805ce08
-source="https://raw.githubusercontent.com/radxa/rkwifibt/$_commit/firmware/broadcom/AP6212A1/bt/BCM4343A1.hcd"
+source="https://raw.githubusercontent.com/radxa/rkwifibt/$_commit/firmware/broadcom/AP6212A1/bt/BCM4343A1.hcd
+	LICENSE.rockchip
+	LICENSE.rkwifibt
+	NOTICE
+	"
 
 package() {
 	local fw="$pkgdir/lib/firmware/brcm" board=radxa,rockpi4b-plus
@@ -16,8 +20,15 @@ package() {
 	install -Dm644 "$srcdir/BCM4343A1.hcd" "$fw/BCM43430A1.$board.hcd"
 	ln -s brcmfmac43430-sdio.bin.zst "$fw/brcmfmac43430-sdio.$board.bin.zst"
 	ln -s brcmfmac43430-sdio.AP6212.txt.zst "$fw/brcmfmac43430-sdio.$board.txt.zst"
+	local file
+	for file in LICENSE.rockchip LICENSE.rkwifibt NOTICE; do
+		install -Dm644 "$srcdir/$file" "$pkgdir/usr/share/licenses/$pkgname/$file"
+	done
 }
 
 sha512sums="
 1ed71a22b5757439437688c185dd1a7234bd7794873524012ef8cc49f05c8b70fade76a3a656ece5c75f485e6c5bba85eff8cf73968c3ffa17f9bd29002c3b14  BCM4343A1.hcd
+423cd4e9f0393d2f876fe6b69db2aceffbff661e6af13f9b3bed5e601cc8fe13593fb1bec478d40c58a535847b82ac23253f4889d251225ffad3ea47cf6db07d  LICENSE.rockchip
+ab559809858370ae3a73f815b100d2c05690d005bc5f4dcd1acc09f98281becc46bc0222b265435a4a144b2a8fbb8d858bd8eb53a084d4ec2d2b7c079f27b0f2  LICENSE.rkwifibt
+ffdd6872678c1aebe10a782155a82f8e7d724a7b9c5daf78d9e9dc5132c30d72083ceffca217a5df5c5d7ae6f0cf476999d7190f217dc4c1b3f573241b702c0b  NOTICE
 "

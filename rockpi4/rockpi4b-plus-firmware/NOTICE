@@ -1,0 +1,27 @@
+Ampak AP6212A1 Bluetooth firmware for the ROCK Pi 4B Plus
+
+Original (Radxa):
+https://raw.githubusercontent.com/radxa/rkwifibt/b61a1e8499a4f1956ef417cbcfaa6c2cf805ce08/firmware/broadcom/AP6212A1/bt/BCM4343A1.hcd
+Installed unchanged as /lib/firmware/brcm/BCM43430A1.radxa,rockpi4b-plus.hcd
+Size: 48330 bytes
+SHA-256: e405bd94103430107f60083f71de4b8c1e2ac3fc54ecd7935f128bc22534aa60
+
+LICENSE.rkwifibt is the repository notice, not evidence that its BSD terms
+alone cover the firmware:
+https://raw.githubusercontent.com/radxa/rkwifibt/b61a1e8499a4f1956ef417cbcfaa6c2cf805ce08/LICENSE
+
+The Rockchip Yocto recipe names the AP6212A1 Bluetooth package, BCM4343A1.hcd
+and LICENSE.rockchip. The AP6212A1 file at its pinned revision matches the
+Radxa file byte for byte. The recipe's MIT comment concerns the recipe code.
+Recipe:
+https://raw.githubusercontent.com/JeffyCN/meta-rockchip/1f400d35046c73d96e3d89c2d16be9a897a38abd/recipes-kernel/rkwifibt-firmware/rkwifibt-firmware.bb
+LICENSE.rockchip (binary terms):
+https://raw.githubusercontent.com/JeffyCN/meta-rockchip/1f400d35046c73d96e3d89c2d16be9a897a38abd/licenses/LICENSE.rockchip
+Matching source file:
+https://raw.githubusercontent.com/JeffyCN/mirrors/f4b13f7af66eaa023f942150fb3b1c6e79ddb90e/firmware/broadcom/AP6212A1/bt/BCM4343A1.hcd
+
+The recipe flattens paths and the source tree also contains a different
+Infineon file with the same name. This evidence does not establish which
+file a prebuilt Yocto package contains or confirm redistribution rights.
+The custom:Rockchip designation concerns this HCD only, not the separate
+Wi-Fi firmware or other components.

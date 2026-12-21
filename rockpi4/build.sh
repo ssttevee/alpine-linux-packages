@@ -3,7 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 volume=
 trust=(--tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755)
-base_packages=(rockpi4b-plus-firmware-1.0.0-r1 u-boot-rockpi4-2026.07-r2)
+base_packages=(rockpi4b-plus-firmware-1.0.0-r2 u-boot-rockpi4-2026.07-r2)
 extras=(rockpi4-tools-0.4.0-r0 rockpi4b-plus-ucm-1.0.0-r0)
 
 resolve_release() {
@@ -24,7 +24,7 @@ cp "$HOME/packages/rockpi4/aarch64/$1.apk" aarch64/
 tar cf - keys aarch64'
 
 firmware() {
-    tar -C "$here/rockpi4b-plus-firmware" -cf - APKBUILD test.sh |
+    tar -C "$here/rockpi4b-plus-firmware" -cf - APKBUILD test.sh LICENSE.rockchip LICENSE.rkwifibt NOTICE |
         docker run --rm -i "alpine:$branch" sh -ec '
             mkdir /test; cd /test; tar xf -
             sh test.sh >&2
