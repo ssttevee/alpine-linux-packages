@@ -7,11 +7,11 @@ set -e
 work=$(mktemp -d)
 git init -q "$work/aports"
 git -C "$work/aports" remote add origin https://github.com/alpinelinux/aports.git
-for rev in 7a743fa4d6c109024cf7238a82de6cdea06783ac 73d5493e10884b94fa2fe468f33f9b8427193273; do
+for rev in 358409ac212c1a82274cb677e76e883dd2482189 73d5493e10884b94fa2fe468f33f9b8427193273; do
     git -C "$work/aports" fetch --depth=1 --filter=blob:none origin "$rev"
     python3 generate.py "$work/aports" "$rev" "$work/$rev/linux-rockpi4"
 done
-sh test.sh "$work/7a743fa4d6c109024cf7238a82de6cdea06783ac/linux-rockpi4" 6.18.68-r0
+sh test.sh "$work/358409ac212c1a82274cb677e76e883dd2482189/linux-rockpi4" 6.18.70-r0
 sh test.sh "$work/73d5493e10884b94fa2fe468f33f9b8427193273/linux-rockpi4"
 ```
 

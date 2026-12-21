@@ -10,7 +10,7 @@ ALPINE_VERSION=3.24.4 bash rockpi4/build.sh "$PWD/board-input-3.24"
 
 Use a **new directory** with an existing parent. A full kernel build takes substantial Docker disk space and runs ten compiler jobs. No ARM emulation, local aports clone, signing credentials or device access is needed. The builders receive selected files over stdin, not a mounted checkout. Docker may cache toolchain images; build inputs are downloaded afresh. Alpine images and package mirrors track branch updates, so this is not a bit-for-bit snapshot.
 
-By default (`KERNEL_TRACK=lts`), `linux-rockpi4` matches the **version and pkgrel** of `linux-lts` in the selected release's signed aarch64 stable main index. It never prefers edge. The reviewed releases are [3.25.1](alpine-3.25.lock.json) (default, `7.3.10-r0`) and [3.24.4](alpine.lock.json) (explicit, `6.18.68-r0`). Here `lts` names Alpine's package, not an upstream support guarantee.
+By default (`KERNEL_TRACK=lts`), `linux-rockpi4` matches the **version and pkgrel** of `linux-lts` in the selected release's signed aarch64 stable main index. It never prefers edge. The reviewed releases are [3.25.1](alpine-3.25.lock.json) (default, `7.3.10-r0`) and [3.24.4](alpine.lock.json) (explicit, `6.18.70-r0`). Here `lts` names Alpine's package, not an upstream support guarantee.
 
 The default build produces the following files. The optional 3.24.4 `current` build uses the same kernel APK filename but a different aports commit. Keep their outputs separate.
 

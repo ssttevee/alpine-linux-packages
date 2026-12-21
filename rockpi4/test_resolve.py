@@ -17,6 +17,8 @@ class Resolution(unittest.TestCase):
 
     def test_stable_selection(self):
         self.assertEqual(self.lock['version'], '3.24.4')
+        self.assertEqual(self.lock['linux-lts'], {
+            'version': '6.18.70-r0', 'commit': '358409ac212c1a82274cb677e76e883dd2482189'})
         with patch.object(resolve, 'query', return_value=self.records) as query:
             self.assertEqual(resolve.resolve('3.24.4', 'lts'), self.lock)
             query.assert_called_once_with('3.24')
