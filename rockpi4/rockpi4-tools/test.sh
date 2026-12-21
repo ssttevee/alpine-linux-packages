@@ -6,7 +6,7 @@ case ${ALPINE_VERSION:-3.25.1} in
     3.25.1) branch=3.25;; 3.24.4) branch=3.24;; *) exit 2;;
 esac
 [ "$#" -le 1 ] || exit 2
-scripts='rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu'
+scripts='rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu cli alpine-cli board-cli system-cli network-cli'
 tar cf - $scripts test-*.sh |
     docker run --rm -i --network none --read-only --cap-drop ALL --tmpfs /tmp:exec --user 65534:65534 "alpine:$branch" sh -ec '
         cd /tmp; tar xf -
@@ -44,11 +44,15 @@ done
 writer=/usr/libexec/rockpi4/install-emmc.sh
 test -x "$writer"; cmp "$writer" "/guest$writer"; sh -n "$writer"
 echo "c294010075cfb080b59050493206f4768e7c8d88df19bf074fe3d0c431b003d4  $writer" | sha256sum -c -
-for f in rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu; do
+for f in rockpi-config rockpi-info media configure-mounts create-partition check-mounts rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu cli alpine-cli board-cli system-cli network-cli; do
     case $f in rockpi-config|rockpi-info|rockpi-pinout) dest=$(command -v "$f");; *) dest=/usr/libexec/rockpi4/$f;; esac
     test -x "$dest"; cmp "$dest" "/src/$f"; cmp "$dest" "/guest$dest"; sh -n "$dest"
 done
 rockpi-config --help
+rockpi-config --json pinout > /tmp/pins.json
+grep -Fq '{"ok":true,"exit_code":0,' /tmp/pins.json
+if rockpi-config --json storage install check invalid </dev/null; then exit 1; fi
+if rockpi-config --json persistence verify </dev/null; then exit 1; fi
 if rockpi-config --check; then exit 1; fi
 if /usr/libexec/rockpi4/media boot; then exit 1; fi
 if /usr/libexec/rockpi4/create-partition plan; then exit 1; fi

@@ -1,0 +1,126 @@
+#!/bin/sh
+set -efu
+unset ROOT LIBDIR LBU_BACKUPDIR DELETEOLDCONFIGS ENCRYPTION DRYRUN
+exec </dev/null
+helpers=/usr/libexec/rockpi4
+fail() { echo "board-cli: $*" >&2; exit 1; }
+usage() { echo 'board-cli: invalid command or arguments' >&2; exit 2; }
+[ $# -ge 2 ] || usage
+group=$1
+op=$2
+shift 2
+if [ $# = 0 ]; then
+    case "$group:$op" in
+        storage:status) exec "$helpers/media";;
+        storage:inspect) exec "$helpers/adopt-plan";;
+        storage:detach) exec "$helpers/detach-plan";;
+        persistence:status) exec "$helpers/configure-mounts" status;;
+        persistence:verify) exec "$helpers/check-mounts";;
+        interfaces:list)
+            echo 'Available: i2c2 i2c7 pwm0 pwm1 spi2 (selection for next boot)'
+            exec "$helpers/interfaces" status;;
+    esac
+fi
+
+selection() {
+    printf '%s\n' "$1" | awk -v allowed="$names" '
+        /^Selected:/ {
+            if (++count != 1 || NF < 2) exit 1
+            if ($0 == "Selected: none") next
+            for (i=2;i<=NF;i++) {
+                if (!index(" " allowed " ", " " $i " ") || seen[$i]++) exit 1
+                list=list (i==2 ? "" : " ") $i
+            }
+            if ($0 != "Selected: " list) exit 1
+            print list
+        }
+        END {if (count != 1) exit 1}' || fail 'invalid selection'
+}
+
+change() {
+    preview=$("$helpers/$backend" plan "$@")
+    printf '%s\n' "$preview"
+    last=${preview##*'
+'}
+    case "$backend:$last" in
+        create-partition:/dev/mmcblk[01]p2' already provisioned (ext4 ROCKDATA); no changes.') exit 0;;
+        "$backend":CONFIRM\ *) token=${last#CONFIRM };;
+        *) fail 'missing confirmation in plan';;
+    esac
+    case $token in ''|*[[:space:]]*) fail 'invalid confirmation in plan';; esac
+    if [ "$mode" = --confirm ] && [ "$supplied" != "$token" ]; then
+        fail 'wrong or stale confirmation; review a fresh dry run'
+    fi
+    case $backend in
+        adopt-plan) "$helpers/alpine-cli" policy home data root srv;;
+        configure-mounts|interfaces)
+            planned=$(selection "$preview")
+            [ "$planned" = "$current" ] || fail 'selection changed during planning'
+            if [ "$backend" = configure-mounts ]; then "$helpers/alpine-cli" policy "$@"; fi;;
+    esac
+    [ "$mode" != --dry-run ] || exit 0
+    exec "$helpers/$backend" apply "$token" "$@"
+}
+
+case "$group:$op" in
+    storage:create|storage:adopt)
+        case $#:${1-} in
+            1:--dry-run) ;;
+            2:--confirm) case $2 in ''|-*|*[[:space:]]*) usage;; esac; supplied=$2;;
+            *) usage;;
+        esac
+        mode=$1
+        if [ "$op" = create ]; then
+            backend=create-partition
+        else
+            # Adoption is for unconfigured systems only. Never merge trees.
+            names='home root srv data'
+            status=$("$helpers/configure-mounts" status)
+            current=$(selection "$status")
+            if [ -n "$current" ]; then
+                echo "Already configured: $current. Skipping adoption; verify mounts separately."
+                echo 'No changes.'
+                exit 0
+            fi
+            backend=adopt-plan
+        fi
+        change;;
+    persistence:enable) backend=configure-mounts; names='home root srv data';;
+    interfaces:enable|interfaces:disable|interfaces:set)
+        backend=interfaces; names='i2c2 i2c7 pwm0 pwm1 spi2';;
+    *) usage;;
+esac
+
+requested=
+mode=
+for arg do
+    [ -z "$mode" ] || usage
+    case $arg in
+        --yes|--dry-run) mode=$arg; continue;;
+        ''|*[!a-z0-9]*) usage;;
+    esac
+    case " $names " in *" $arg "*) ;; *) usage;; esac
+    case " $requested " in *" $arg "*) usage;; esac
+    requested=${requested:+"$requested "}$arg
+done
+[ -n "$mode" ] || usage
+[ -n "$requested" ] || [ "$op" = set ] || usage
+status=$("$helpers/$backend" status)
+current=$(selection "$status")
+# Globbing is disabled; split only validated, space-separated names.
+set --
+for name in $current; do
+    case " $requested " in
+        *" $name "*) [ "$op" != disable ] || continue;;
+        *) [ "$op" != set ] || continue;;
+    esac
+    set -- "$@" "$name"
+done
+if [ "$op" != disable ]; then
+    for name in $requested; do
+        case " $current " in *" $name "*) continue;; esac
+        set -- "$@" "$name"
+    done
+fi
+if [ "$*" = "$current" ]; then echo 'No changes.'; exit 0; fi
+change "$@"

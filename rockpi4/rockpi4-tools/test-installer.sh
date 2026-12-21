@@ -24,6 +24,14 @@ EOF
 cat > bin/media <<'EOF'
 #!/bin/sh
 [ "$*" = boot ] || exit 1
+echo boot >> boots
+if [ "$(wc -l < boots)" -eq 3 ]; then
+    case $scenario in
+        finalp2) touch dev/mmcblk0p2;;
+        finalcid) printf '%032d\n' 2 > sys/block/mmcblk0/device/cid;;
+        finalboot) touch changed;;
+    esac
+fi
 if [ "$scenario" = emmc ] || [ -f changed ]; then echo 'mmcblk0p1 /media/mmcblk0p1'; else echo 'mmcblk1p1 /media/mmcblk1p1'; fi
 EOF
 cat > bin/dialog <<'EOF'
@@ -72,8 +80,8 @@ echo "READBACK VERIFIED: $sha"
 EOF
 chmod +x bin/*
 export scenario
-for scenario in ok gptok emmc cancel badhash refused unexpected decline wrongcid gptcancel gptbad p2 latep2 mbrp2 gptp2 changeboot changecid failed missing gptmissing ext005 ext017 ext205; do
-    : > calls; : > prompts; : > approvals
+reset_fixture() {
+    : > calls; : > prompts; : > approvals; : > boots
     echo "$cid" > sys/block/mmcblk0/device/cid
     rm -f changed sys/class/block/mmcblk0p2 dev/mmcblk0p2
     dd if=/dev/zero of=dev/mmcblk0 bs=512 count=34 2>/dev/null
@@ -83,6 +91,9 @@ for scenario in ok gptok emmc cancel badhash refused unexpected decline wrongcid
         mbrp2) printf x | dd of=dev/mmcblk0 bs=1 seek=466 conv=notrunc 2>/dev/null;;
         gptp2) printf x | dd of=dev/mmcblk0 bs=1 seek=1152 conv=notrunc 2>/dev/null;;
     esac
+}
+for scenario in ok gptok emmc cancel badhash refused unexpected decline wrongcid gptcancel gptbad p2 latep2 mbrp2 gptp2 changeboot changecid failed missing gptmissing ext005 ext017 ext205; do
+    reset_fixture
     status=0; sh ui || status=$?
     echo "$scenario: status $status"
     case $scenario in
@@ -101,6 +112,62 @@ $sha --write $cid$extra" ]
                 ok|gptok) grep -Fq "READBACK VERIFIED: $sha" prompts;;
                 *) grep -Fq 'Keep SD inserted' prompts;;
             esac;;
+        *) [ "$(cat calls)" = "$sha" ];;
+    esac
+done
+cli() {
+    expected=$1; shift
+    reset_fixture
+    status=0; sh ui "$@" </dev/null >out 2>err || status=$?
+    echo "$scenario: CLI $1 status $status (expected $expected)"
+    [ "$status" = "$expected" ] && [ ! -s prompts ] || exit 1
+    if [ "$expected" != 0 ]; then [ -s err ]; [ ! -s out ]; fi
+}
+scenario=ok
+cli 0 check "$sha"
+[ "$(cat calls)" = "$sha" ]
+grep -Fq "CID=$cid" out
+grep -Fq "$sha" out
+grep -Fxq 'CHECK ONLY: no write requested' out
+cli 0 write "$sha" "$cid" --backup-confirmed
+[ "$(cat calls)" = "$sha
+$sha --write $cid" ]
+grep -Fxq "READBACK VERIFIED: $sha" out
+invalid() { cli 2 "$@"; [ ! -s calls ]; [ ! -s boots ]; }
+invalid --yes
+invalid check bad
+invalid check "$sha" --yes
+invalid write "$sha" "$cid"
+invalid write "$sha" "$cid" --yes
+invalid write "$sha" "$cid" --backup-confirmed --yes
+invalid write "$sha" "$cid" --clear-backup-gpt --backup-confirmed
+invalid write "$sha" "$cid" --backup-confirmed --clear-backup-gpt --yes
+invalid write "$sha" "A${cid#?}" --backup-confirmed
+invalid write "A${sha#?}" "$cid" --backup-confirmed
+cli 1 write "$sha" "a${cid#?}" --backup-confirmed
+! grep -q -- --write calls || exit 1
+cli 1 write "$sha" "$cid" --backup-confirmed --clear-backup-gpt
+[ "$(cat calls)" = "$sha" ]
+scenario=gptok
+cli 0 check "$sha"
+grep -Fxq 'Backup GPT: LBA 7999967..7999999 (33 sectors)' out
+cli 1 write "$sha" "$cid" --backup-confirmed
+[ "$(cat calls)" = "$sha" ]
+cli 0 write "$sha" "$cid" --backup-confirmed --clear-backup-gpt
+[ "$(cat calls)" = "$sha
+$sha --write $cid --clear-backup-gpt" ]
+grep -Fxq 'Backup GPT cleared and verified: yes' out
+for scenario in emmc refused unexpected p2 mbrp2 gptp2 ext005 finalp2 finalboot finalcid failed missing gptmissing; do
+    set -- write "$sha" "$cid" --backup-confirmed
+    case $scenario in gpt*) set -- "$@" --clear-backup-gpt;; esac
+    case $scenario in
+        final*|failed|missing|gptmissing) ;;
+        *) cli 1 check "$sha"; ! grep -q -- --write calls || exit 1;;
+    esac
+    cli 1 "$@"
+    case $scenario in
+        failed|missing|gptmissing) grep -Fq 'Keep SD inserted' err;;
+        emmc) [ ! -s calls ];;
         *) [ "$(cat calls)" = "$sha" ];;
     esac
 done

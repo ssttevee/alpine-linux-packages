@@ -8,6 +8,27 @@ From this directory, with Docker and network access, run `sh test.sh /path/to/ne
 
 On a matching Alpine host with the main repository available, authenticate the exported public key independently before trusting it. Verify the package with `apk verify` using the trusted keys and install the exact local APK with `apk add /absolute/path/to/package.apk`. Keep the APK and its public key. On fresh diskless Alpine without a cache, APK refuses a local package by default. Either set up caching first, or for a temporary session use `apk add --force-non-repository /absolute/path/to/package.apk` with a verified signing key. This allows a nonpersistent install, not an untrusted signature. Ensure the main repository is available for dependencies. Before committing a diskless installation, verify the local APK and its dependencies are cached and the signing key is included in the saved configuration. Diskless installs are temporary until both the package cache and local configuration have been saved and verified. Do not rely on the menu being available for recovery.
 
+## Non-interactive commands (0.5.0)
+
+Run `rockpi-config` without arguments for the menu. Use `rockpi-config --help` for the command list. Commands do not drive `dialog` or consume interactive answers. The public interface is `rockpi-config`, not the helpers under `/usr/libexec`.
+
+```sh
+rockpi-config info
+rockpi-config pinout
+rockpi-config --json interfaces list
+rockpi-config interfaces enable i2c7 --dry-run
+rockpi-config persistence status
+rockpi-config persistence verify  # same check as --check
+rockpi-config audio status
+rockpi-config audio test --silent
+rockpi-config hostname set rockpi-01 --dry-run
+rockpi-config lbu status
+```
+
+Use `--yes` instead of `--dry-run` only after reviewing the change. Changes to diskless settings require a separate `lbu commit`; overlays take effect on reboot. See [board operations](CLI-BOARD.md), [LBU and cache](CLI-ALPINE.md), [system settings](SYSTEM.md), [network setup](NETWORK.md) and [eMMC installation](INSTALL.md). Creation and adoption require the specific plan token. Detach only reports requirements. Installation requires a trusted raw image hash, exact eMMC CID and explicit backup acknowledgement; `--yes` never authorizes it.
+
+Put `--json` first, before the command. It wraps command output in one object: `ok` (boolean), `exit_code` (integer), `output` (combined diagnostic text, not a stable field schema). Misplaced or duplicate `--json` is rejected before dispatch. Output bytes appear as Unicode code points 0–255. Treat identifiers, plans and logs as private. Zero means success for that request, not proof of persistence after a reboot. Usage errors normally return 2; any nonzero status is failure. Do not automatically retry a write after losing its result.
+
 ## Hardware and storage menus
 
 - `rockpi-pinout` shows the [40-pin header reference](PINOUT.md), not live mux settings. Check the board revision and electrical limits before wiring.

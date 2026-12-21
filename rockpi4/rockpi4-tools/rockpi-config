@@ -9,8 +9,19 @@ case $#:${1-} in
 	1:--check) exec "$helpers/check-mounts";;
 	1:--help|1:-h)
 		cat <<'EOF'
-Usage: rockpi-config [--help | --check]
-Open the ROCK Pi 4 menu for hardware, storage and Alpine setup.
+Usage: rockpi-config [--help | --check | [--json] COMMAND [arguments]]
+  info | status | pinout | audio status | audio test --silent
+  interfaces list | interfaces enable|disable|set [NAME ...]
+  persistence status|verify | persistence enable NAME ...
+  storage status|inspect|detach|create|adopt
+  storage install check SHA256 | storage install write SHA256 CID --backup-confirmed [--clear-backup-gpt]
+  lbu setup|status|commit | apk-cache setup|status
+  hostname set NAME | timezone set AREA | {ssh|network|ntp} enable|disable
+  network dhcp IFACE | network static IFACE CIDR GATEWAY
+  ssh setup openssh|dropbear | ntp setup busybox|chrony|openntpd
+  repositories add|remove main|community
+Use --dry-run before --yes on ordinary changes. Storage create/adopt require
+--confirm TOKEN instead. With no arguments, open the interactive menu.
 Review plans before typing the requested confirmation. Cancel goes back.
 Diskless settings are not saved automatically; review and commit with lbu.
 
@@ -20,7 +31,7 @@ stop writers and save any RAM-only files before manual recovery. Check the
 data partition and /etc/fstab, then rerun --check before restarting writers.
 EOF
 		exit 0;;
-	*) echo 'Usage: rockpi-config [--help | --check]' >&2; exit 2;;
+	*) exec "$helpers/cli" "$@";;
 esac
 command -v dialog >/dev/null || { echo 'rockpi-config requires dialog' >&2; exit 1; }
 
@@ -185,61 +196,11 @@ unchanged() {
 	return 1
 }
 
-setup() {
-	boot_target || return
-	case $1 in
-		setup-lbu) target=$part;;
-		setup-apkcache) target=$mp/cache;;
-	esac
-	confirm "Run $1 $target on boot media $mp?
-This can change configuration and storage. No automatic lbu commit." SETUP || return
-	unchanged "$record" || return
-	if [ "$1" = setup-apkcache ]; then
-		if ! output=$(setup-apkcache "$target" 2>&1); then
-			show 'setup-apkcache failed' "${output:-Check the boot medium.}"
-			return
-		fi
-		show 'APK cache configured' "Cache location: $target
-
-Keep the boot repository and the exact URLs used for additional packages in /etc/apk/repositories. A temporary apk -X URL is not saved.
-
-Run apk cache download, then review and run lbu commit. After reboot, verify packages with apk info -e."
-	else
-		report "$1" "$1" "$target"
-	fi
-}
-
-check_lbu() {
-	# Stock lbu gives LBU_BACKUPDIR precedence even over explicit media.
-	conf=/etc/lbu/lbu.conf
-	if [ -f "$conf" ] && ! awk '!/^[[:space:]]*#/ && /LBU_BACKUPDIR|DELETEOLDCONFIGS|ENCRYPTION|DRYRUN/ {exit 1}' "$conf"; then
-		show 'Unsupported lbu configuration' 'Check LBU_BACKUPDIR, DELETEOLDCONFIGS, ENCRYPTION and DRYRUN before continuing.'
-		return 1
-	fi
-}
-
-# lbu lists paths relative to /. Match whole components, including patterns.
-policy_ok() (
-	rules=$(lbu "$1" -l) || exit 1
-	while IFS= read -r rule; do
-		[ -n "$rule" ] || continue
-		rule=$(printf '%s\n' "$rule" | sed -E 's@(^|/)(\./|/)+@\1@g; s@^/@@; s@/$@@') || exit 1
-		case /$rule/ in */../*|//|/./) exit 1;; esac
-		[ "$1" != include ] || rule=${rule%%/*}
-		for path in $2; do
-			# shellcheck disable=SC2254
-			case $path in $rule) exit 1;; esac
-		done
-	done <<EOF
-$rules
-EOF
-	exit 0
-)
-
 check_policy() {
-	check_lbu || return 1
-	policy_ok exclude 'etc etc/fstab' && { [ -z "$1" ] || policy_ok include "mnt $1"; } && return 0
-	show 'LBU policy conflict or unreadable list' 'Review lbu include -l for selected trees and /mnt, and lbu exclude -l for /etc/fstab. Resolve conflicts before continuing.'
+	# The checklist supplies a space-separated list; globbing is disabled.
+	set -- $1
+	output=$("$helpers/alpine-cli" policy "$@" 2>&1) && return 0
+	show 'LBU policy' "$output"
 	return 1
 }
 
@@ -247,63 +208,50 @@ fstab_state() {
 	[ -f "$fstab" ] && [ ! -L "$fstab" ] && sha256sum < "$fstab"
 }
 
-verify_archive() (
-	archive=$mp/$host.apkovl.tar.gz
-	[ -f "$archive" ] && [ ! -L "$archive" ] || exit 1
-	tmp=$(mktemp -d) || exit 1
-	trap 'rm -rf "$tmp"' EXIT
-	gzip -t "$archive" && tar -xOzf "$archive" etc/fstab > "$tmp/saved" &&
-		cmp -s "$tmp/saved" "$fstab" && current=$(fstab_state) && [ "$current" = "$before" ]
-)
-
-overlay() {
-	boot_target && check_lbu || return
-	if [ "$1" = commit ]; then
+alpine_change() {
+	# The dry run and apply are separate processes. Bind both to the review.
+	boot_target || return
+	if [ "$2" = commit ]; then
 		if ! before=$(fstab_state) || ! host=$(hostname) || [ -z "$host" ]; then
 			show 'Cannot prepare commit' 'Check /etc/fstab and hostname.'
 			return
 		fi
-		if ! trees=$(awk '/^# rockpi4 mounts / {print substr($0,18)}' "$fstab"); then
-			show 'Cannot prepare commit' 'Cannot read /etc/fstab.'
-			return
-		fi
-		check_policy "$trees" || return
 	fi
-	if ! pending=$(lbu status "$part" 2>&1); then
-		pending="lbu status failed: ${pending:-No details.}"
-	fi
-	show "lbu status - $part (advisory)" "Status may miss changes. A commit saves the full overlay.
-
-${pending:-No changes reported.}" || return
-	[ "$1" = commit ] || return
-	confirm "Run lbu commit on $mp? This writes the configuration overlay.
-$warning" COMMIT || return
-	unchanged "$record" && check_policy "$trees" || return
-	if ! current=$(fstab_state) || [ "$current" != "$before" ] || [ "$(hostname)" != "$host" ]; then
-		show 'Cancelled' '/etc/fstab changed or the hostname no longer matches. Review again.'
+	if ! plan=$("$helpers/alpine-cli" "$@" --dry-run 2>&1); then
+		show 'Plan unavailable' "$plan"
 		return
 	fi
-	if ! output=$(lbu commit "$part" 2>&1); then
-		show 'lbu commit failed' "${output:-Check the boot medium before rebooting.}"
-	elif ! unchanged "$record" || ! verify_archive 2>/dev/null; then
-		show 'Overlay verification failed' "Commit ran but /etc/fstab could not be verified on $mp. Check the archive before rebooting.
-$output"
+	show "Review $*" "$plan" || return
+	if [ "$2" = commit ]; then
+		confirm "Run lbu commit on $mp? This writes the configuration overlay.
+$warning" COMMIT || return
 	else
-		show 'lbu commit' "Verified /etc/fstab in $mp/$host.apkovl.tar.gz.
-$warning
-$output"
+		case $plan in 'Already configured:'*) return;; esac
+		confirm "Apply $* on boot media $mp? No automatic lbu commit." SETUP || return
 	fi
+	unchanged "$record" || return
+	if [ "$2" = commit ]; then
+		if ! current=$(fstab_state) || [ "$current" != "$before" ] || ! now=$(hostname) || [ "$now" != "$host" ]; then
+			show 'Cancelled' '/etc/fstab changed or the hostname no longer matches. Review again.'
+			return
+		fi
+	fi
+	report "$*" "$helpers/alpine-cli" "$@" --yes
 }
 
 alpine() {
 	while action=$(ui --cancel-label Back --menu 'Alpine setup' 0 0 0 \
 		setup-lbu 'Set overlay location on boot media' \
 		setup-apkcache 'Set package cache on boot media' \
+		cache-status 'Check package cache on boot media' \
 		status 'lbu status - review pending changes' \
 		commit 'lbu commit - review and save overlay' back 'Back'); do
 		case $action in
-			setup-lbu|setup-apkcache) setup "$action";;
-			status|commit) overlay "$action";;
+			setup-lbu) alpine_change lbu setup;;
+			setup-apkcache) alpine_change apk-cache setup;;
+			cache-status) report 'Package cache' "$helpers/alpine-cli" apk-cache status;;
+			status) report 'lbu status' "$helpers/alpine-cli" lbu status;;
+			commit) alpine_change lbu commit;;
 			back) break;;
 		esac
 	done

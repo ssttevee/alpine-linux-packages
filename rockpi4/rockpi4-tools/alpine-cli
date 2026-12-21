@@ -1,0 +1,227 @@
+#!/bin/sh
+set -f
+base=
+helpers=/usr/libexec/rockpi4
+fstab=$base/etc/fstab
+conf=$base/etc/lbu/lbu.conf
+cache=$base/etc/apk/cache
+export LC_ALL=C PATH=$base/bin:/usr/sbin:/usr/bin:/sbin:/bin
+unset ROOT LIBDIR UUID TYPE LBU_BACKUPDIR DELETEOLDCONFIGS ENCRYPTION DRYRUN LBU_MEDIA \
+	REMOUNT_RO_LIST APKOVL_BACKUP BACKUP_LIMIT USE_DEFAULT VERBOSE
+exec </dev/null
+fail() { echo "alpine-cli: $*" >&2; exit 1; }
+usage() {
+	echo 'Usage: alpine-cli {lbu|apk-cache} status
+       alpine-cli {lbu|apk-cache} setup {--dry-run|--yes}
+       alpine-cli lbu commit {--dry-run|--yes}
+       alpine-cli policy [home root srv data ...]' >&2
+	exit 2
+}
+
+# Both lbu and setup-apkcache can source this file as shell. Accept only
+# simple stock settings, never redirects, encryption, deletion or dry-run.
+check_lbu() {
+	[ ! -L "$conf" ] || fail 'Unsupported lbu configuration symlink'
+	[ -e "$conf" ] || return 0
+	[ -f "$conf" ] && awk '
+		/^[[:space:]]*(#|$)/ {next}
+		/^(DEFAULT_CIPHER|LBU_MEDIA)=[A-Za-z0-9_.=-]*$/ {next}
+		/^BACKUP_LIMIT=[0-9]+$/ {next}
+		{exit 1}' "$conf" || fail 'Unsupported lbu configuration; check LBU_BACKUPDIR, DELETEOLDCONFIGS, ENCRYPTION and DRYRUN.'
+}
+
+policy_ok() (
+	rules=$(lbu "$1" -l) || exit 1
+	while IFS= read -r rule; do
+		[ -n "$rule" ] || continue
+		rule=$(printf '%s\n' "$rule" | sed -E 's@(^|/)(\./|/)+@\1@g; s@^/@@; s@/$@@') || exit 1
+		case /$rule/ in */../*|//|/./) exit 1;; esac
+		[ "$1" != include ] || rule=${rule%%/*}
+		for path in $2; do
+			# shellcheck disable=SC2254
+			case $path in $rule) exit 1;; esac
+		done
+	done <<EOF
+$rules
+EOF
+	exit 0
+)
+
+check_policy() {
+	check_lbu
+	# Stock grep | sed can hide an unreadable or non-file list.
+	list=$base/etc/apk/protected_paths.d/lbu.list
+	if [ -e "$list" ] || [ -L "$list" ]; then
+		[ -f "$list" ] && [ ! -L "$list" ] && cat "$list" >/dev/null || fail 'LBU policy list unreadable'
+	fi
+	for tree do
+		case $tree in home|root|srv|data) ;; *) fail 'Invalid LBU policy tree';; esac
+	done
+	policy_ok exclude 'etc etc/fstab' && { [ $# = 0 ] || policy_ok include "mnt $*"; } ||
+		fail 'LBU policy conflict or unreadable list. Check lbu include -l for selected trees and /mnt, lbu exclude -l for /etc/fstab.'
+}
+
+unchanged() {
+	now=$("$helpers/media" boot 2>&1) && [ "$now" = "$record" ] ||
+		fail 'Boot partition changed or unverifiable. Review the target again.'
+}
+
+# Probe the verified device, never a token taken from fstab. Stock setup-lbu
+# prefers UUID when appending a row; cloned FAT volumes can share that ID.
+boot_uuid() (
+	tags=$(blkid -p -o export "/dev/$part") || exit 1
+	id=$(printf '%s\n' "$tags" | awk '
+		/^TYPE=/ {types++; type=$0}
+		/^UUID=/ {ids++; id=substr($0,6)}
+		END {
+			if (types!=1 || type!="TYPE=vfat" || ids!=1 || id=="0000-0000" ||
+			    id ~ /[^0-9A-F-]/ || split(id,u,"-")!=2 || length(u[1])!=4 || length(u[2])!=4) exit 1
+			print id
+		}') || exit 1
+	matches=$(blkid -c /dev/null -t "UUID=$id" -o device) &&
+		[ "$matches" = "/dev/$part" ] && printf '%s\n' "$id"
+)
+
+check_boot_entry() {
+	[ -f "$fstab" ] && [ ! -L "$fstab" ] || fail 'Unsafe /etc/fstab'
+	# Alpine tests field two even in comments. A disabled row can prevent
+	# insertion, but must never count as a configured mount.
+	boot_source=$(awk -v m="$mp" '
+		/^[[:space:]]*#/ {if ($2==m && NF>=3) shadow=1; next}
+		# Require canonical absolute mount paths; never silently ignore aliases.
+		NF>=2 && substr($2,1,1)=="/" && $2!="/" {
+			if (index($2,"//") || index($2,"\\") || substr($2,length($2))=="/" ||
+			    $2 ~ /\/\.\.?($|\/)/) exit 1
+		}
+		$2==m {
+			if (++seen>1 || $3!="vfat" || NF<4 || $4 ~ /^#/) exit 1
+			print $1
+		}
+		END {if (shadow && !seen) exit 1}' "$fstab") || fail "Invalid or duplicate /etc/fstab entry for $mp"
+	case $boot_source in
+		"/dev/$part") ;;
+		''|UUID=*)
+			actual=$(boot_uuid) || fail "Cannot verify unique boot UUID for /etc/fstab ($mp)"
+			[ -z "$boot_source" ] || [ "$boot_source" = "UUID=$actual" ] || fail "Wrong /etc/fstab UUID for $mp"
+			[ "$actual" = "${expected_uuid-$actual}" ] || fail 'Boot UUID changed'
+			expected_uuid=$actual;;
+		*) fail "Wrong /etc/fstab source for $mp";;
+	esac
+}
+
+configured() {
+	case $1 in
+		lbu)
+			[ -n "$boot_source" ] && [ -f "$conf" ] &&
+				awk -v p="$part" '/^LBU_MEDIA=/ {ok=($0=="LBU_MEDIA=" p)} END {exit !ok}' "$conf";;
+		apk-cache)
+			[ -L "$cache" ] && [ "$(readlink "$cache")" = "$mp/cache" ] &&
+				[ -d "$base$mp/cache" ] && [ ! -L "$base$mp/cache" ];;
+	esac
+}
+
+setup() {
+	case $1 in
+		lbu) cmd=setup-lbu; target=$part; unset expected_uuid; check_boot_entry;;
+		apk-cache)
+			cmd=setup-apkcache; target=$mp/cache
+			[ ! -e "$cache" ] || [ -L "$cache" ] || fail 'Not replacing a non-link /etc/apk/cache'
+			[ ! -L "$base$target" ] && { [ ! -e "$base$target" ] || [ -d "$base$target" ]; } || fail 'Unsafe cache directory';;
+	esac
+	if configured "$1"; then echo "Already configured: $target"; return; fi
+	echo "$cmd $target on $mp; may change configuration and storage. No automatic lbu commit."
+	[ "$mode" = --yes ] || return 0
+	unchanged
+	check_lbu
+	[ "$1" != lbu ] || check_boot_entry
+	"$cmd" "$target" || fail "$cmd failed; inspect configuration and boot media."
+	unchanged
+	check_lbu
+	[ "$1" != lbu ] || check_boot_entry
+	configured "$1" || fail "$cmd ran but setup verification failed."
+	echo "Configured: $target"
+	if [ "$1" = apk-cache ]; then
+		echo 'Keep the boot repository and exact additional URLs in /etc/apk/repositories. Temporary apk -X URLs are not saved.
+Run apk cache download, then review and run lbu commit. After reboot, verify packages with apk info -e.'
+	fi
+}
+
+fstab_state() {
+	[ -f "$fstab" ] && [ ! -L "$fstab" ] && sha256sum < "$fstab"
+}
+
+verify_archive() (
+	[ -f "$archive" ] && [ ! -L "$archive" ] || exit 1
+	tmp=$(mktemp -d) || exit 1
+	trap 'rm -rf "$tmp"' EXIT
+	gzip -t "$archive" && tar -xOzf "$archive" etc/fstab > "$tmp/saved" &&
+		cmp -s "$tmp/saved" "$fstab" && current=$(fstab_state) && [ "$current" = "$before" ]
+)
+
+# Stock status packages files too. Reject custom hooks and legacy cleanup
+# rather than executing them during an advisory read or dry run.
+check_package() {
+	for dir in "$base/etc/lbu/pre-package.d" "$base/etc/lbu/post-package.d"; do
+		[ -d "$dir" ] || continue
+		entries=$(ls -A "$dir") && [ -z "$entries" ] || fail 'Unsupported LBU package hooks'
+	done
+	[ ! -f "$base/etc/lbu/packages.list" ] || [ ! -f "$base/var/lib/apk/world" ] ||
+		fail 'Resolve legacy LBU packages.list before continuing.'
+}
+
+status() {
+	check_package
+	echo "lbu status - $part (advisory). Status may miss changes. A commit saves the full overlay."
+	if pending=$(lbu status "$part" 2>&1); then
+		printf '%s\n' "${pending:-No changes reported.}"
+	else
+		printf 'lbu status failed: %s\n' "${pending:-No details.}" >&2
+		return 1
+	fi
+}
+
+commit() {
+	before=$(fstab_state) && host=$(hostname) || fail 'Check /etc/fstab and hostname.'
+	case $host in ''|[.-]*|*[!A-Za-z0-9_.-]*) fail 'Unsafe hostname';; esac
+	archive=$base$mp/$host.apkovl.tar.gz
+	trees=$(awk '/^# rockpi4 mounts / {print substr($0,18)}' "$fstab") || fail 'Cannot read /etc/fstab'
+	# Globbing is disabled and check_policy validates each tree.
+	check_policy $trees
+	status || :
+	echo "lbu commit $part writes $mp/$host.apkovl.tar.gz. Persistence is best-effort. Missing mounts can cause applications to write to RAM. Check mounts after reboot before starting writers."
+	[ "$mode" = --yes ] || return 0
+	unchanged
+	check_policy $trees
+	check_package
+	current=$(fstab_state) && [ "$current" = "$before" ] && [ "$(hostname)" = "$host" ] ||
+		fail '/etc/fstab changed or the hostname no longer matches. Review again.'
+	lbu commit "$part" || fail 'lbu commit failed. Check the boot medium before rebooting.'
+	unchanged
+	verify_archive || fail "Overlay verification failed. Commit ran; check $archive before rebooting."
+	echo "Verified /etc/fstab in $archive."
+}
+
+case ${1-} in
+	policy) shift; check_policy "$@"; exit 0;;
+	lbu|apk-cache) ;;
+	*) usage;;
+esac
+mode=${3-}
+case $#:${2-}:$mode in
+	2:status:|3:setup:--yes|3:setup:--dry-run) ;;
+	3:commit:--yes|3:commit:--dry-run) [ "$1" = lbu ] || usage;;
+	*) usage;;
+esac
+record=$("$helpers/media" boot 2>&1) || fail "Cannot verify boot partition: $record"
+part=${record%% *}
+mp=/media/$part
+case $part in mmcblk[01]p1) [ "$record" = "$part $mp" ] || fail 'Invalid boot record';; *) fail 'Invalid boot partition';; esac
+check_lbu
+case $2 in
+	setup) setup "$1";;
+	commit) commit;;
+	status)
+		if [ "$1" = lbu ]; then status
+		elif configured apk-cache; then echo "Configured: $mp/cache"
+		else echo "Not configured for $mp/cache"; fi;;
+esac

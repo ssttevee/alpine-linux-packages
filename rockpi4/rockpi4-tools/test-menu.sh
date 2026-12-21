@@ -4,13 +4,16 @@ cd "$(dirname "$0")"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 export t
-mkdir -p "$t/etc" "$t/boot/media/mmcblk0p1" "$t/copy/etc"
+mkdir -p "$t/bin" "$t/etc/lbu" "$t/etc/apk" "$t/media/mmcblk0p1" "$t/copy/etc"
 # Redirect installed helpers and configuration; never run real storage tools.
-sed -e "s|^helpers=/usr/libexec/rockpi4$|helpers=$t|" \
-    -e "s|/etc/lbu/lbu.conf|$t/lbu.conf|g" \
-    -e "s|^fstab=/etc/fstab|fstab=$t/etc/fstab|" \
-    -e "s|^\([[:space:]]*archive=\)\$mp/|\1$t/boot\$mp/|" rockpi-config > "$t/menu"
-grep -Fxq "helpers=$t" "$t/menu"
+sed -e "s|^base=$|base=$t|" -e "s|^helpers=/usr/libexec/rockpi4$|helpers=$t/bin|" alpine-cli > "$t/bin/alpine-cli"
+grep -Fxq "base=$t" "$t/bin/alpine-cli"
+grep -Fxq "helpers=$t/bin" "$t/bin/alpine-cli"
+chmod +x "$t/bin/alpine-cli"
+sed -e "s|^helpers=/usr/libexec/rockpi4$|helpers=$t/bin|" \
+    -e "s|^fstab=/etc/fstab|fstab=$t/etc/fstab|" rockpi-config > "$t/menu"
+grep -Fxq "helpers=$t/bin" "$t/menu"
+grep -Fxq "fstab=$t/etc/fstab" "$t/menu"
 cat > "$t/mock" <<'MOCK'
 #!/bin/sh
 name=${0##*/}
@@ -21,16 +24,33 @@ if [ "$name" = dialog ]; then
 	esac
 	read -r reply || exit 1
 	[ "$reply" != CANCEL ] || exit 1
-	if [ "$reply" = COMMIT ] && [ -n "${drift:-}" ]; then echo '# changed' >> "$t/etc/fstab"; fi
-	if [ "$reply" = COMMIT ] || [ "$reply" = APPLY ]; then touch "$t/confirmed"; fi
+	case $reply in COMMIT|APPLY|SETUP|ADOPT) touch "$t/confirmed";; esac
+	case $reply:${drift:-} in
+		SETUP:entry) echo '/dev/other /media/mmcblk0p1 vfat ro' >> "$t/etc/fstab";;
+		COMMIT:yes) echo '# changed' >> "$t/etc/fstab";;
+		COMMIT:link) mv "$t/etc/fstab" "$t/etc/original"; ln -s original "$t/etc/fstab";;
+	esac
 	case " $* " in
 		*' --separate-output --checklist '*) printf '%s' "$reply" | tr ' ' '\n';;
 		*) printf '%s' "$reply";;
 	esac
 	exit 0
 fi
+if [ "$name" = hostname ]; then
+	if [ -f "$t/confirmed" ] && [ "${drift:-}" = host ]; then echo other; else echo board; fi
+	exit 0
+fi
 printf '%s\n' "$name${*:+ $*}" >> "$t/log"
 case "$name $*" in
+	'blkid -p -o export /dev/mmcblk0p1') printf 'TYPE=vfat\nUUID=ABCD-0123\n';;
+	'blkid -c /dev/null -t UUID=ABCD-0123 -o device') echo /dev/mmcblk0p1;;
+	'setup-lbu mmcblk0p1')
+		[ -z "${skip:-}" ] || exit 0
+		echo "LBU_MEDIA=$1" > "$t/etc/lbu/lbu.conf"
+		echo "UUID=${written_uuid:-ABCD-0123} /media/$1 vfat noauto,ro 0 0" >> "$t/etc/fstab";;
+	'setup-apkcache /media/mmcblk1p1/cache')
+		[ -z "${skip:-}" ] || exit 0
+		mkdir -p "$t$1" && ln -s "$1" "$t/etc/apk/cache";;
 	'rockpi-info ') echo 'Board details';;
 	'interfaces status') echo "Selected: ${pins-none}"; exit "${rc:-0}";;
 	'interfaces plan'*) echo 'Review pins'; echo 'CONFIRM TEST:123';;
@@ -43,7 +63,7 @@ case "$name $*" in
 	'lbu status '*)
 		echo "${pending_text-M etc/example}"; exit "${status_rc:-0}";;
 	'lbu commit '*)
-		file="$t/boot/media/$2/$(hostname).apkovl.tar.gz"
+		file="$t/media/$2/$(hostname).apkovl.tar.gz"
 		case ${result:-good} in
 			failed) exit 1;;
 			missing) exit 0;;
@@ -54,6 +74,7 @@ case "$name $*" in
 		if [ "${result:-}" = stale ]; then printf '\n' >> "$t/copy/etc/fstab"; fi
 		tar czf "$file" -C "$t/copy" etc/fstab;;
 	'media boot')
+		if [ -f "$t/confirmed" ] && [ "${drift:-}" = media ]; then echo 'mmcblk1p1 /media/mmcblk1p1'; exit 0; fi
 		if [ -f "$t/probed" ] && [ -n "${changed:-}" ]; then echo "$changed"; exit 0; fi
 		: > "$t/probed"
 		echo "${boot-mmcblk0p1 /media/mmcblk0p1}"
@@ -69,12 +90,12 @@ case "$name $*" in
 esac
 MOCK
 chmod +x "$t/mock"
-for cmd in dialog rockpi-info rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu media create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu; do
-	ln -s mock "$t/$cmd"
+for cmd in dialog rockpi-info rockpi-pinout interfaces audio adopt-plan detach-plan installer system-menu media blkid create-partition configure-mounts check-mounts setup-lbu setup-apkcache lbu hostname; do
+	ln -s ../mock "$t/bin/$cmd"
 done
-export PATH="$t:$PATH"
+export PATH="$t/bin:$PATH"
 run() {
-	rm -f "$t/probed" "$t/confirmed" "$t/boot/media/mmcblk0p1/$(hostname).apkovl.tar.gz"
+	rm -f "$t/probed" "$t/confirmed" "$t/etc/fstab" "$t/media/mmcblk0p1/board.apkovl.tar.gz"
 	echo '# rockpi4 mounts home srv' > "$t/etc/fstab"
 	: > "$t/log"; : > "$t/screens"
 	printf '%s\n' "$@" | sh "$t/menu"
@@ -102,6 +123,11 @@ run storage adopt ADOPT back exit
 expect 'adopt-plan apply ADOPT-0123456789abcdef'
 included='home/user' run storage adopt ADOPT back exit
 no_write
+echo 'CUSTOM=unsafe' > "$t/etc/lbu/lbu.conf"
+run storage adopt ADOPT back exit
+expect 'Unsupported lbu configuration' screens
+no_write
+rm "$t/etc/lbu/lbu.conf"
 run storage detach back exit
 expect 'detach-plan'
 run storage install back exit
@@ -208,6 +234,12 @@ expect 'configure-mounts apply TEST:123 home srv data'
 for op in setup-lbu setup-apkcache; do
 	run alpine "$op" CANCEL
 	expect 'media boot'
+	expect 'may change configuration and storage' screens
+	no_write
+	review_rc=1 run alpine "$op" SETUP
+	no_write
+	drift=media run alpine "$op" SETUP
+	expect 'Boot partition changed' screens
 	no_write
 	rc=1 run alpine "$op" SETUP
 	no_write
@@ -216,13 +248,28 @@ for op in setup-lbu setup-apkcache; do
 	changed='mmcblk1p1 /media/mmcblk1p1' run alpine "$op" SETUP
 	no_write
 done
+skip=yes run alpine setup-lbu SETUP
+expect 'setup verification failed' screens
+drift=entry run alpine setup-lbu SETUP
+expect 'Wrong /etc/fstab source' screens
+no_write
+written_uuid=ABCD-0124 run alpine setup-lbu SETUP
+expect 'Wrong /etc/fstab UUID' screens
+if grep -q 'Configured: mmcblk0p1' "$t/screens"; then exit 1; fi
 run alpine setup-lbu SETUP
 expect 'setup-lbu mmcblk0p1'
+expect 'Configured: mmcblk0p1' screens
 boot='mmcblk1p1 /media/mmcblk1p1' run alpine setup-apkcache SETUP
 expect 'setup-apkcache /media/mmcblk1p1/cache'
 expect '/etc/apk/repositories' screens
 expect 'apk cache download' screens
 expect 'lbu commit' screens
+boot='mmcblk1p1 /media/mmcblk1p1' run alpine setup-apkcache SETUP
+expect 'Already configured' screens
+no_write
+run alpine cache-status
+expect 'Not configured for /media/mmcblk0p1/cache' screens
+no_write
 run alpine status
 expect 'lbu status mmcblk0p1'
 expect 'M etc/example' screens
@@ -230,6 +277,7 @@ no_write
 for reply in CANCEL WRONG; do
 	run alpine commit "$reply"
 	expect 'M etc/example' screens
+	expect 'lbu commit mmcblk0p1 writes /media/mmcblk0p1/board.apkovl.tar.gz' screens
 	no_write
 done
 review_rc=1 run alpine commit COMMIT
@@ -253,6 +301,11 @@ unset result
 drift=yes run alpine commit COMMIT
 no_write
 expect '/etc/fstab changed' screens
+for drift in host link media; do
+	drift=$drift run alpine commit COMMIT
+	no_write
+done
+unset drift
 changed='mmcblk1p1 /media/mmcblk1p1' run alpine commit COMMIT
 no_write
 for path in home /srv/logs mnt/root './/home/user' 'h*'; do
@@ -282,10 +335,10 @@ included='root/.ssh
 homework
 etc/fstab' excluded=etc/other run alpine commit COMMIT
 expect 'Verified /etc/fstab' screens
-echo 'LBU_BACKUPDIR=/elsewhere' > "$t/lbu.conf"
+echo 'LBU_BACKUPDIR=/elsewhere' > "$t/etc/lbu/lbu.conf"
 run alpine commit COMMIT
 no_write
-echo '# LBU_BACKUPDIR=' > "$t/lbu.conf"
+echo '# LBU_BACKUPDIR=' > "$t/etc/lbu/lbu.conf"
 run alpine commit COMMIT
 expect 'lbu commit mmcblk0p1'
 echo 'rockpi-config mock menu tests passed'
