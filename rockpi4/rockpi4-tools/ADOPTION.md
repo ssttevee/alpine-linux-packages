@@ -6,6 +6,8 @@ First verify the physical medium, a separate restorable backup and a clean files
 
 ## Review, then opt in
 
+Keep the stock `setup-lbu` row (`UUID=XXXX-XXXX /media/PART vfat noauto,ro 0 0`) if present. The FAT UUID must match the verified boot partition and resolve only to it in an uncached scan. Duplicate rows, aliases and cloned UUIDs block adoption. The row is preserved on apply.
+
 Work as root from `/` in a quiet maintenance boot. Stop writers and automounters, including in other mount namespaces. Keep them stopped through reboot. Do not swap media or edit configuration concurrently. The helper does not check open files or stop services.
 
 ```sh

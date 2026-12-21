@@ -4,6 +4,8 @@
 
 ## Before inspection
 
+The original fstab may include a stock `setup-lbu` row (`UUID=XXXX-XXXX /media/PART vfat noauto,ro 0 0`). The FAT UUID must match the verified boot partition and resolve only to it in an uncached scan. Duplicate rows, aliases and cloned UUIDs block review.
+
 1. Stop services, sessions and other writers. **Preserve volatile changes before rebooting**: a missing bind may have sent writes to RAM. If mounts are active, use `check-mounts` to record their identity. Keep distinct backups of visible data, RAM-only changes, boot configuration and the saved apkovl. Don't unmount a live system to satisfy this check.
 2. Use a trusted single-user diskless maintenance environment with the intended overlay restored but before `localmount` starts. Work from `/` with shell history off. No concurrent administration, other mount namespaces or background writers. Verify the boot medium and unique ROCKDATA with `configure-mounts status`. Compare its p2 device and UUID with independent records. If uncertain, stop and use independent recovery media.
 3. The planner needs the original managed fstab, exposed RAM directories and the verified **clean** ext4 p2 already mounted once at a previously empty `/mnt`, with `ro,noload,nodev,nosuid,noexec`. Check `/proc/self/mountinfo` for a read-only superblock and `norecovery` or `noload`. Plain `ro` alone can replay the journal. If the device was dirty, image it first and recover on a separate copy; the no-replay view may be stale or inconsistent. Never mount over a populated `/mnt`.

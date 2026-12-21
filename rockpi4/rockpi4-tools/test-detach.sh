@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 umask 077
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
+sed 's|^base=$|base=..|' alpine-cli > "$t/alpine-cli"
 for f in configure-mounts detach-plan; do
     sed -e "s|^cd /$|cd $t/fixture|" -e 's|^helper=.*|helper=../media|' \
         -e 's|^config=.*|config=../configure-mounts|' \
@@ -16,7 +17,16 @@ cd "$t"
 grep -qx 'helper=../media' configure-mounts
 grep -qx 'config=../configure-mounts' detach-plan
 printf '%s\n' '#!/bin/sh' 'cat identity' > media
-chmod +x media configure-mounts
+mkdir bin
+cat > bin/blkid <<'EOF'
+#!/bin/sh
+case "$*" in
+    '-p -o export /dev/mmcblk1p1') printf 'TYPE=vfat\nUUID=1C07-BC72\n';;
+    '-c /dev/null -t UUID=1C07-BC72 -o device') cat matches;;
+    *) exit 1;;
+esac
+EOF
+chmod +x media configure-mounts alpine-cli bin/blkid
 uuid=019b2cea-0000-4000-8000-123456789abc
 reset() {
     rm -rf fixture
@@ -45,6 +55,31 @@ reject() {
         echo 'expected a sanitized refusal' >&2; exit 1
     fi
 }
+reset
+mv fixture/sys/class/block/mmcblk0p2 fixture/sys/class/block/mmcblk1p2
+sed -i 's/mmcblk0/mmcblk1/g' fixture/identity fixture/proc/self/mountinfo fixture/etc/fstab
+sed -i '$d' fixture/etc/fstab
+stock='UUID=1C07-BC72 /media/mmcblk1p1 vfat noauto,ro 0 0'
+echo "$stock" >> fixture/etc/fstab
+echo /dev/mmcblk1p1 > fixture/matches
+sh detach-plan > out
+grep -Fx '/mnt/home: populated; /home: empty' out
+echo /dev/mmcblk0p1 >> fixture/matches
+reject
+echo /dev/mmcblk1p1 > fixture/matches
+echo '/dev/mmcblk1p1 /media/mmcblk1p1 vfat ro 0 0' >> fixture/etc/fstab
+reject
+sed -i '$d' fixture/etc/fstab
+echo "$stock" >> fixture/etc/fstab
+reject
+sed -i '$d' fixture/etc/fstab
+for entry in "UUID=ABCD-1234 ${stock#* }" "LABEL=BOOT ${stock#* }" \
+    'UUID=1C07-BC72 /media/mmcblk1p1/ vfat noauto,ro 0 0' \
+    'UUID=1C07-BC72 /media/mmcblk1p1 vfat bind 0 0'; do
+    sed -i '$d' fixture/etc/fstab
+    echo "$entry" >> fixture/etc/fstab
+    reject
+done
 for record in '3 1 179:2 /home /home ro - ext4 /dev/mmcblk0p2 ro' \
     '3 1 179:2 / /else ro - ext4 alias ro' '3 1 0:5 / /mnt/home/PRIVATE rw - tmpfs tmpfs rw' \
     '3 1 0:5 / /root rw - tmpfs tmpfs rw' 'garbage'; do

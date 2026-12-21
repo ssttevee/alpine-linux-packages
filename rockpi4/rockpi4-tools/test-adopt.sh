@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 umask 077
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
+sed 's|^base=$|base=..|' alpine-cli > "$t/alpine-cli"
 sed -e 's|^cd /$|cd fixture|' -e 's|^helper=.*|helper=../media|' \
     -e 's|^export PATH=.*|export PATH="../bin:$PATH"|' -e "s/^owner=0$/owner=$(id -u)/" \
     -e "s/^group=0$/group=$(id -g)/" adopt-plan > "$t/check"
@@ -43,7 +44,15 @@ echo umount >> ../log
 mv "$1" disk; mv empty "$1"
 sed -i '$d' proc/self/mountinfo
 EOF
-chmod +x bin/* media
+cat > bin/blkid <<'EOF'
+#!/bin/sh
+case "$*" in
+    '-p -o export /dev/mmcblk0p1') printf 'TYPE=vfat\nUUID=1C07-BC72\n';;
+    '-c /dev/null -t UUID=1C07-BC72 -o device') cat matches;;
+    *) exit 1;;
+esac
+EOF
+chmod +x bin/* media alpine-cli
 uuid=019b2cea-0000-4000-8000-123456789abc
 reset() {
     rm -rf fixture
@@ -71,6 +80,29 @@ reject() {
     [ ! -e fixture/run/rockpi4-mounts ] || [ -e fixture/busy ] || exit 1
 }
 pre() { reject "$@"; [ ! -s log ]; }
+reset
+stock='UUID=1C07-BC72 /media/mmcblk0p1 vfat noauto,ro 0 0'
+echo "$stock" > fixture/etc/fstab
+echo /dev/mmcblk0p1 > fixture/matches
+sh check plan > out
+token=$(awk '/^CONFIRM / {print $2}' out)
+echo /dev/mmcblk1p1 >> fixture/matches
+: > log
+pre apply "$token"
+echo /dev/mmcblk0p1 > fixture/matches
+sh check apply "$token" > out
+grep -Fx "$stock" fixture/etc/fstab
+reset; echo /dev/mmcblk0p1 > fixture/matches
+printf '%s\n' "$stock" "/dev/mmcblk0p1 ${stock#* }" >> fixture/etc/fstab
+pre plan
+for entry in "UUID=ABCD-1234 ${stock#* }" "LABEL=BOOT ${stock#* }" \
+    'UUID=1C07-BC72 /media/mmcblk0p1/ vfat noauto,ro 0 0' \
+    'UUID=1C07-BC72 /media/mmcblk0p1 vfat bind 0 0' "$stock"; do
+    reset; echo /dev/mmcblk0p1 > fixture/matches
+    echo "$entry" > fixture/etc/fstab
+    if [ "$entry" = "$stock" ]; then echo "$stock" >> fixture/etc/fstab; fi
+    pre plan
+done
 reset; pre apply PRIVATE
 reset; touch fixture/bad; pre
 reset; : > fixture/identity; pre

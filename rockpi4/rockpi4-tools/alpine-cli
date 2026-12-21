@@ -202,6 +202,12 @@ commit() {
 }
 
 case ${1-} in
+	# Internal: callers supply the partition from their checked media record.
+	boot-uuid)
+		[ $# = 2 ] || usage
+		case $2 in mmcblk[01]p1) part=$2;; *) usage;; esac
+		boot_uuid || fail 'Cannot verify unique boot UUID'
+		exit 0;;
 	policy) shift; check_policy "$@"; exit 0;;
 	lbu|apk-cache) ;;
 	*) usage;;

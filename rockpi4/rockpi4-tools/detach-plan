@@ -41,17 +41,23 @@ preflight() {
     [ -n "$names" ] || fail 'missing selection'
     for n in $names; do case $n in home|root|srv|data) ;; *) fail 'no supported managed block';; esac; done
     # status checks the exact block. Also refuse unfamiliar external aliases.
-    awk -v boot="${state%% *}" '
+    boot=${state%% *}
+    source=$(awk -v boot="$boot" '
         /^# rockpi4 mounts /,/^# rockpi4 end$/ {next}
         /ROCKDATA|rockpi4 (mounts|end)/ {exit 1}
         /^[[:space:]]*(#|$)/ {next}
         NF<4 || NF>6 || /\\|\/\/|\/\.\.?($|\/|[[:space:]])/ || $4~/bind|move/ {exit 1}
+        $2=="/media/" boot && ++boot_rows>1 {exit 1}
         $1=="/dev/" boot && $2=="/media/" boot && $3~/^(vfat|auto)$/ {next}
+        $1~/^UUID=/ && $2=="/media/" boot && $3=="vfat" && $4=="noauto,ro" && NF==6 && $5=="0" && $6=="0" {print $1; next}
         $1=="/dev/cdrom" && $2=="/media/cdrom" && $3=="iso9660" && $4=="noauto,ro" {next}
         $1=="/dev/usbdisk" && $2=="/media/usb" && $3=="vfat" && $4=="noauto,ro" {next}
         $1~/^(none|proc|sysfs|devpts|tmpfs|shm|devtmpfs)$/ && $2~/^\/(proc|sys|dev|dev\/pts|dev\/shm|tmp)$/ && $3~/^(proc|sysfs|devpts|tmpfs|devtmpfs)$/ {next}
         {exit 1}
-    ' etc/fstab || fail 'unsupported entries outside managed fstab block'
+    ' etc/fstab) || fail 'unsupported entries outside managed fstab block'
+    if [ -n "$source" ]; then
+        actual=$("${config%/*}/alpine-cli" boot-uuid "$boot") && [ "$source" = "UUID=$actual" ] || fail 'unverified fstab boot UUID'
+    fi
     number=$(cat "sys/class/block/${dev##*/}/dev" 2>/dev/null) || fail 'missing device number'
     awk -v id="$number" -v src="$dev" '
         function has(s,k) {return index("," s ",", "," k ",")}

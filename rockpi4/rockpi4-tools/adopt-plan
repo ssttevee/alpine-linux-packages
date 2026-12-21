@@ -50,17 +50,23 @@ config() {
     [ ! -L etc/fstab ] && [ -f etc/fstab ] || fail 'unsafe fstab'
     case $(stat -c '%u:%g:%h:%a' etc/fstab) in "$owner:$group:1":[46][04][04]) ;; *) fail 'unsafe fstab permissions or links';; esac
     awk '{print}' etc/fstab | cmp -s - etc/fstab || fail 'invalid fstab or missing final newline'
-    awk -v boot="${identity%% *}" '
+    boot=${identity%% *}
+    source=$(awk -v boot="$boot" '
         /rockpi4 (mounts|end)|ROCKDATA/ {exit 1}
         /^[[:space:]]*(#|$)/ {next}
         NF<4 || NF>6 || /\\|\/\/|\/\.\.?($|\/|[[:space:]])/ || $2!~/^\// || $2=="/" || seen[$2]++ {exit 1}
         $2~/^\/(mnt|root|home|srv|data|run|etc)(\/|$)/ || $4~/bind|move/ {exit 1}
         $1=="/dev/cdrom" && $2=="/media/cdrom" && $3=="iso9660" && $4=="noauto,ro" {next}
         $1=="/dev/usbdisk" && $2=="/media/usb" && $3=="vfat" && $4=="noauto,ro" {next}
+        $2=="/media/" boot && ++boot_rows>1 {exit 1}
         $1=="/dev/" boot && $2=="/media/" boot && $3~/^(vfat|auto)$/ {next}
+        $1~/^UUID=/ && $2=="/media/" boot && $3=="vfat" && $4=="noauto,ro" && NF==6 && $5=="0" && $6=="0" {print $1; next}
         $1~/^(none|proc|sysfs|devpts|tmpfs|shm|devtmpfs)$/ && $2~/^\/(proc|sys|dev|dev\/pts|dev\/shm|tmp)$/ && $3~/^(proc|sysfs|devpts|tmpfs|devtmpfs)$/ {next}
         {exit 1}
-    ' etc/fstab || fail 'configured, conflicting or unsupported fstab; review offline'
+    ' etc/fstab) || fail 'configured, conflicting or unsupported fstab; review offline'
+    if [ -n "$source" ]; then
+        actual=$("${helper%/*}/alpine-cli" boot-uuid "$boot") && [ "$source" = "UUID=$actual" ] || fail 'unverified fstab boot UUID'
+    fi
 }
 mounts() {
     awk -v id="$number" -v src="$dev" -v mp="/$probe" -v expected="$1" '
