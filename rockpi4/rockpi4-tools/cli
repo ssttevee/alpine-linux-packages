@@ -1,0 +1,54 @@
+#!/bin/sh
+set -f
+helpers=/usr/libexec/rockpi4
+usage_error() { echo 'Usage: rockpi-config [--json] COMMAND [arguments]; see --help' >&2; return 2; }
+
+dispatch() {
+    case ${1-} in
+        info|status) [ "$#" = 1 ] || { usage_error; return; }; rockpi-info;;
+        pinout) [ "$#" = 1 ] || { usage_error; return; }; rockpi-pinout;;
+        --check) [ "$#" = 1 ] || { usage_error; return; }; "$helpers/check-mounts";;
+        audio)
+            if [ "$#" = 2 ] && [ "$2" = status ]; then "$helpers/audio" status
+            elif [ "$#" = 3 ] && [ "$2" = test ] && [ "$3" = --silent ]; then "$helpers/audio" silence
+            else usage_error; fi;;
+        storage|interfaces|persistence)
+            if [ "$1" = storage ] && [ "${2-}" = install ]; then
+                shift 2
+                case ${1-} in check|write) "$helpers/installer" "$@";; *) usage_error;; esac
+            else "$helpers/board-cli" "$@"; fi;;
+        lbu|apk-cache) "$helpers/alpine-cli" "$@";;
+        network)
+            case ${2-} in
+                dhcp|static) shift; "$helpers/network-cli" "$@";;
+                *) "$helpers/system-cli" "$@";;
+            esac;;
+        hostname|timezone|ssh|ntp|repositories) "$helpers/system-cli" "$@";;
+        *) usage_error;;
+    esac
+}
+
+exec </dev/null
+json=no
+if [ "${1-}" = --json ]; then json=yes; shift; fi
+for arg do
+    [ "$arg" != --json ] || { usage_error; exit 2; }
+done
+if [ "$json" = no ]; then dispatch "$@"; exit $?; fi
+# Never replay an operation to format output. Keep the helper's status.
+# mktemp creates a private file without changing the caller's umask.
+result=$(mktemp /tmp/rockpi-cli.XXXXXXXX) || exit 1
+trap 'rm -f "$result"' EXIT
+dispatch "$@" >"$result" 2>&1; code=$?
+LC_ALL=C od -An -v -tu1 "$result" | LC_ALL=C awk -v rc="$code" '
+BEGIN {printf "{\"ok\":%s,\"exit_code\":%d,\"output\":\"", (rc==0?"true":"false"), rc}
+{for(i=1;i<=NF;i++) {
+    n=$i+0
+    if(n==34 || n==92) printf "\\%c",n
+    else if(n==10) printf "\\n"
+    else if(n==9) printf "\\t"
+    else if(n<32 || n>=127) printf "\\u%04x",n
+    else printf "%c",n
+}}
+END {print "\"}"}' || exit 1
+exit "$code"

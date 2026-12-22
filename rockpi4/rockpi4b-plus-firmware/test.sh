@@ -8,7 +8,8 @@ apk add --no-cache -q abuild zstd
 adduser -D builder
 addgroup builder abuild
 port=/home/builder/rockpi4/$pkg
-install -Dm644 APKBUILD "$port/APKBUILD"
+mkdir -p "$port"
+install -m644 APKBUILD LICENSE.rockchip LICENSE.rkwifibt NOTICE "$port/"
 chown -R builder /home/builder/rockpi4
 export ABUILD_USERDIR=/home/builder/.abuild REPODEST=/home/builder/packages
 su builder -c 'abuild-keygen -anq'
@@ -28,6 +29,15 @@ cp -L /usr/share/apk/keys/aarch64/* /home/builder/.abuild/*.pub /guest/etc/apk/k
 cp /etc/apk/repositories /guest/etc/apk/
 apk --root /guest --arch aarch64 --initdb --no-cache --no-scripts -X "$repo" add "$pkg"
 apk --root /guest info -e linux-firmware-brcm linux-firmware-cypress
+licenses=/guest/usr/share/licenses/$pkg
+sha256sum -c - <<EOF
+2aad9af50e92c097c73848f457ed46ba38a52467b03b2ecd7bcbcb81db581ebe  $licenses/LICENSE.rockchip
+ec1dabfa95bf2e8f0de4311a9ceacfd841c45a772bf7eab3aa4c121284616df2  $licenses/LICENSE.rkwifibt
+EOF
+cmp NOTICE "$licenses/NOTICE"
+grep -Fq 'e405bd94103430107f60083f71de4b8c1e2ac3fc54ecd7935f128bc22534aa60' "$licenses/NOTICE"
+apk --root /guest info --license "$pkg" | grep -Fx 'custom:Rockchip'
+apk --root /guest info -e "$pkg=1.0.0-r2"
 cd /guest/lib/firmware/brcm
 base=brcmfmac43430-sdio
 board=$base.radxa,rockpi4b-plus

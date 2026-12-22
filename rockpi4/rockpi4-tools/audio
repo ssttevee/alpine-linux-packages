@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+root=
+export LC_ALL=C
+usage() { echo 'usage: audio status | audio silence' >&2; exit 2; }
+[ "$#" -eq 1 ] || usage
+case $1 in status|silence) ;; *) usage;; esac
+
+board=unknown
+dt=$root/sys/firmware/devicetree/base
+[ -d "$dt" ] || dt=$root/proc/device-tree
+if [ -r "$dt/model" ] && [ -r "$dt/compatible" ] &&
+    [ "$(tr '\000' '\n' <"$dt/model")" = 'Radxa ROCK Pi 4B+' ] &&
+    tr '\000' '\n' <"$dt/compatible" | awk '
+        NR == 1 && $0 == "radxa,rockpi4b-plus" {board=1}
+        $0 == "rockchip,rk3399" {soc=1}
+        END {exit !(board && soc)}'; then
+    board='Radxa ROCK Pi 4B+'
+fi
+
+# Card numbers vary; require a platform device tied to a known DT node.
+playback() {
+    base=$(readlink -f "$dt") || return 1
+    awk -F ' *: *' '
+        $1 ~ /^[0-9][0-9]-00$/ {
+            for (i=2; i<=NF; i++) if ($i ~ /^playback [1-9][0-9]*$/) {
+                n=substr($1,1,2)+0
+                if (!seen[n]++) print n
+            }
+        }' "$root/proc/asound/pcm" | while read -r n; do
+        node=$(readlink -f "$root/sys/class/sound/card$n/device/of_node") || continue
+        [ -d "$node" ] || continue
+        case $node in
+            "$base/sound") label=Analog;;
+            "$base/hdmi-sound") label=HDMI;;
+            "$base/sound-dit") label=S/PDIF;;
+            *) continue;;
+        esac
+        echo "$label: hw:$n,0"
+    done
+}
+endpoints=
+if [ "$board" != unknown ] && [ -r "$root/proc/asound/pcm" ]; then
+    endpoints=$(playback | awk '!seen[$1]++')
+fi
+echo "Board: $board"
+if command -v aplay >/dev/null; then
+    echo 'aplay: available'
+else
+    echo 'aplay: unavailable (optional alsa-utils)'
+    [ "$1" = status ] || exit 1
+fi
+if [ -z "$endpoints" ]; then
+    echo 'Playback: no supported board PCM detected'
+    [ "$1" = status ] || exit 1
+else
+    printf '%s\n' "$endpoints"
+fi
+[ "$1" = silence ] || exit 0
+
+failed=0
+while read -r label pcm; do
+    if timeout -s KILL 5 aplay -q -D "$pcm" -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero </dev/null; then
+        echo "$label silent PCM accepted (audibility not tested)"
+    else
+        echo "$label silent PCM failed" >&2
+        failed=1
+    fi
+done <<EOF
+$endpoints
+EOF
+exit "$failed"

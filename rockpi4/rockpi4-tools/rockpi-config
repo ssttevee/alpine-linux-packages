@@ -1,0 +1,328 @@
+#!/bin/sh
+set -f
+unset ROOT LIBDIR LBU_BACKUPDIR DELETEOLDCONFIGS DIALOGOPTS ENCRYPTION DRYRUN
+fstab=/etc/fstab
+helpers=/usr/libexec/rockpi4
+warning='Persistence is best-effort. Missing mounts can cause applications to write to RAM. Check mounts after reboot before starting writers.'
+case $#:${1-} in
+	0:) ;;
+	1:--check) exec "$helpers/check-mounts";;
+	1:--help|1:-h)
+		cat <<'EOF'
+Usage: rockpi-config [--help | --check | [--json] COMMAND [arguments]]
+  info | status | pinout | audio status | audio test --silent
+  interfaces list | interfaces enable|disable|set [NAME ...]
+  persistence status|verify | persistence enable NAME ...
+  storage status|inspect|detach|create|adopt
+  storage install check SHA256 [--erase-existing [LAYOUT_SHA256]]
+  storage install write SHA256 CID --backup-confirmed [--erase-existing LAYOUT_SHA256] [--clear-backup-gpt]
+  lbu setup|status|commit | apk-cache setup|status
+  hostname set NAME | timezone set AREA | {ssh|network|ntp} enable|disable
+  network dhcp IFACE | network static IFACE CIDR GATEWAY
+  ssh setup openssh|dropbear | ntp setup busybox|chrony|openntpd
+  repositories add|remove main|community
+Use --dry-run before --yes on ordinary changes. Storage create/adopt require
+--confirm TOKEN instead. With no arguments, open the interactive menu.
+Review plans before typing the requested confirmation. Cancel goes back.
+Diskless settings are not saved automatically; review and commit with lbu.
+
+--check verifies active mounts without changing them. It exits nonzero if
+there are no managed mounts or verification fails. If you expected mounts,
+stop writers and save any RAM-only files before manual recovery. Check the
+data partition and /etc/fstab, then rerun --check before restarting writers.
+EOF
+		exit 0;;
+	*) exec "$helpers/cli" "$@";;
+esac
+command -v dialog >/dev/null || { echo 'rockpi-config requires dialog' >&2; exit 1; }
+
+ui() {
+	dialog --stdout --backtitle 'ROCK Pi 4 | Alpine Linux' "$@"
+}
+
+show() {
+	ui --title "$1" --scrollbar --msgbox "${2:-No output.}" 0 0
+}
+
+report() {
+	title=$1
+	shift
+	if output=$("$@" 2>&1); then
+		show "$title" "${output:-Done.}"
+	else
+		show "$title - failed" "${output:-Command failed.}"
+	fi
+}
+
+confirm() {
+	answer=$(ui --title 'Confirm write' --inputbox "$1
+
+Type $2 to proceed or Cancel to go back." 0 0) || return 1
+	[ "$answer" = "$2" ] && return 0
+	show 'Cancelled' 'Confirmation did not match. Nothing applied.'
+	return 1
+}
+
+preview() {
+	backend=$helpers/$1
+	shift
+	if ! text=$("$backend" plan "$@" 2>&1); then
+		show 'Plan unavailable' "${text:-Cannot prepare this operation.}"
+		return
+	fi
+	last=${text##*'
+'}
+	case $last in
+		'CONFIRM '*) token=${last#CONFIRM };;
+		*) token=;;
+	esac
+	case $token in
+		''|*[[:space:]]*) show 'No action available' "$text"; return;;
+	esac
+	show 'Review proposed changes' "${text%"$last"}" || return
+	case ${backend##*/} in
+		create-partition) confirm 'Create and format the proposed partition?' CREATE || return;;
+		interfaces) confirm 'Write the reviewed boot configuration? Check wiring before rebooting. No automatic reboot.' OVERLAYS || return;;
+		adopt-plan)
+			check_policy 'home data root srv' || return
+			confirm "Use existing ROCKDATA trees at next boot? Verify backups, user IDs and ownership first. Only RAM fstab changes; commit separately. $warning" ADOPT || return
+			check_policy 'home data root srv' || return;;
+		configure-mounts)
+			check_policy "$*" || return
+			confirm "Apply these mounts? Commit separately with lbu.
+$warning" APPLY || return
+			check_policy "$*" || return;;
+		*) return;;
+	esac
+	report 'Apply changes' "$backend" apply "$token" "$@"
+}
+
+mounts() {
+	if ! current=$("$helpers/configure-mounts" status 2>&1); then
+		show 'Mount status unavailable' "$current"
+		return
+	fi
+	if ! existing=$(printf '%s\n' "$current" | awk '
+		/^Selected: / {
+			count++
+			if ($0 != "Selected: none") {
+				if (NF < 2) exit 1
+				for (i=2; i<=NF; i++)
+					if ($i !~ /^(home|root|srv|data)$/ || seen[$i]++) exit 1
+			}
+			print substr($0,11)
+		}
+		END {if (count != 1) exit 1}'); then
+		show 'Mount status unavailable' "$current"
+		return
+	fi
+	[ "$existing" != none ] || existing=
+	set --
+	for name in home root srv data; do
+		case " $existing " in
+			*" $name "*) state=on;;
+			*) state=off;;
+		esac
+		set -- "$@" "$name" "/$name" "$state"
+	done
+	list=$(ui --title 'Persistent mounts' --separate-output --checklist "$current
+
+Space toggles directories. Keep existing mappings checked.
+OK previews changes; Cancel leaves everything unchanged." 0 0 4 "$@") || return
+	# Globbing is disabled; only literal, unique mount names are accepted.
+	set --
+	for name in $list; do
+		case $name in
+			home|root|srv|data) ;;
+			*) show 'Invalid mount' 'Use only home root srv data.'; return;;
+		esac
+		case " $* " in
+			*" $name "*) show 'Duplicate mount' "$name"; return;;
+		esac
+		set -- "$@" "$name"
+	done
+	checked=$*
+	for name in $existing; do
+		case " $checked " in
+			*" $name "*) ;;
+			*) show 'Cannot remove mapping' "Removing /$name requires offline migration. Nothing changed."; return;;
+		esac
+	done
+	# Keep fstab order and append only newly checked directories.
+	set -- $existing
+	for name in $checked; do
+		case " $existing " in *" $name "*) continue;; esac
+		set -- "$@" "$name"
+	done
+	[ "$*" = "$existing" ] || preview configure-mounts "$@"
+}
+
+storage() {
+	while action=$(ui --cancel-label Back --menu 'Storage & Persistence' 0 0 0 \
+		partition 'Create and format a data partition' \
+		inspect 'Inspect existing ROCKDATA (read only)' \
+		adopt 'Reattach existing directories after reinstall' \
+		detach 'Review removal requirements (read only)' \
+		mounts 'Review or change persistent mounts' \
+		verify 'Verify active mounts' install 'Install to eMMC from pristine SD' back 'Back'); do
+		case $action in
+			partition) preview create-partition;;
+			inspect) report 'Existing ROCKDATA' "$helpers/adopt-plan";;
+			adopt) preview adopt-plan;;
+			detach) report 'Removal review' "$helpers/detach-plan";;
+			install) "$helpers/installer";;
+			mounts) mounts;;
+			verify) report 'Active mounts' "$helpers/check-mounts";;
+			back) break;;
+		esac
+	done
+}
+
+boot_target() {
+	if record=$("$helpers/media" boot 2>&1); then
+		part=${record%% *}
+		mp=/media/$part
+		case $part in
+			mmcblk[01]p1) [ "$record" = "$part $mp" ] && return 0;;
+		esac
+	fi
+	show 'Cannot verify boot partition' "$record"
+	return 1
+}
+
+unchanged() {
+	boot_target || return 1
+	[ "$record" = "$1" ] && return 0
+	show 'Cancelled' 'Boot partition changed. Review the target again.'
+	return 1
+}
+
+check_policy() {
+	# The checklist supplies a space-separated list; globbing is disabled.
+	set -- $1
+	output=$("$helpers/alpine-cli" policy "$@" 2>&1) && return 0
+	show 'LBU policy' "$output"
+	return 1
+}
+
+fstab_state() {
+	[ -f "$fstab" ] && [ ! -L "$fstab" ] && sha256sum < "$fstab"
+}
+
+alpine_change() {
+	# The dry run and apply are separate processes. Bind both to the review.
+	boot_target || return
+	if [ "$2" = commit ]; then
+		if ! before=$(fstab_state) || ! host=$(hostname) || [ -z "$host" ]; then
+			show 'Cannot prepare commit' 'Check /etc/fstab and hostname.'
+			return
+		fi
+	fi
+	if ! plan=$("$helpers/alpine-cli" "$@" --dry-run 2>&1); then
+		show 'Plan unavailable' "$plan"
+		return
+	fi
+	show "Review $*" "$plan" || return
+	if [ "$2" = commit ]; then
+		confirm "Run lbu commit on $mp? This writes the configuration overlay.
+$warning" COMMIT || return
+	else
+		case $plan in 'Already configured:'*) return;; esac
+		confirm "Apply $* on boot media $mp? No automatic lbu commit." SETUP || return
+	fi
+	unchanged "$record" || return
+	if [ "$2" = commit ]; then
+		if ! current=$(fstab_state) || [ "$current" != "$before" ] || ! now=$(hostname) || [ "$now" != "$host" ]; then
+			show 'Cancelled' '/etc/fstab changed or the hostname no longer matches. Review again.'
+			return
+		fi
+	fi
+	report "$*" "$helpers/alpine-cli" "$@" --yes
+}
+
+alpine() {
+	while action=$(ui --cancel-label Back --menu 'Alpine setup' 0 0 0 \
+		setup-lbu 'Set overlay location on boot media' \
+		setup-apkcache 'Set package cache on boot media' \
+		cache-status 'Check package cache on boot media' \
+		status 'lbu status - review pending changes' \
+		commit 'lbu commit - review and save overlay' back 'Back'); do
+		case $action in
+			setup-lbu) alpine_change lbu setup;;
+			setup-apkcache) alpine_change apk-cache setup;;
+			cache-status) report 'Package cache' "$helpers/alpine-cli" apk-cache status;;
+			status) report 'lbu status' "$helpers/alpine-cli" lbu status;;
+			commit) alpine_change lbu commit;;
+			back) break;;
+		esac
+	done
+}
+
+interfaces() {
+	if ! details=$("$helpers/interfaces" status 2>&1); then
+		show 'Interfaces unavailable' "$details"; return
+	fi
+	last=${details##*'
+'}
+	case $last in
+		'Selected: none') old=;;
+		'Selected: '?*) old=${last#Selected: };;
+		*) show 'Cannot read overlay selection' "$details"; return;;
+	esac
+	set --
+	for pin in i2c2 i2c7 spi2 pwm0 pwm1; do
+		case $pin in
+			i2c2) label='I2C on 27, 28 (check ID EEPROM)' ;;
+			i2c7) label='I2C on 3, 5 (3.0 V pull-ups)' ;;
+			spi2) label='SPI on 7, 29, 31, 33 (CSI/I2C6 conflict)' ;;
+			pwm0) label='PWM on 11 (VOP conflict)' ;;
+			pwm1) label='PWM on 13 (HDCP conflict)' ;;
+		esac
+		case " $old " in *" $pin "*) flag=on;; *) flag=off;; esac
+		set -- "$@" "$pin" "$label" "$flag"
+	done
+	selected=$(ui --title 'Hardware interfaces' --separate-output --checklist 'Configured for next boot, not necessarily active. Physical pin numbers. Check voltages and conflicts first. Space toggles; OK previews.' 0 0 5 "$@") || return
+	for group in "$old" "$selected"; do
+		seen=
+		for pin in $group; do
+			case $pin in i2c2|i2c7|spi2|pwm0|pwm1) ;; *) show 'Unknown interface' 'Nothing changed.'; return;; esac
+			case " $seen " in *" $pin "*) show 'Duplicate interface' 'Nothing changed.'; return;; esac
+			seen=${seen:+"$seen "}$pin
+		done
+	done
+	set --
+	for pin in $old $seen; do
+		case " $* " in *" $pin "*) continue;; esac
+		case " $seen " in *" $pin "*) set -- "$@" "$pin";; esac
+	done
+	if [ "$*" = "$old" ]; then show 'No changes' 'Boot configuration unchanged.'; return; fi
+	preview interfaces "$@"
+}
+
+hardware() {
+	while action=$(ui --cancel-label Back --menu 'Hardware' 0 0 0 \
+		pinout '40-pin header' status 'Interface status' interfaces 'Configure interfaces' \
+		audio 'Audio devices' silence 'Test silent PCM playback' back 'Back'); do
+		case $action in
+			pinout) report 'Header pinout' rockpi-pinout;;
+			status) report 'Interface status' "$helpers/interfaces" status;;
+			interfaces) interfaces;;
+			audio) report 'Audio devices' "$helpers/audio" status;;
+			silence) confirm 'Open playback devices with silence? Stop other playback first.' TEST && report 'Silent playback' "$helpers/audio" silence;;
+			back) break;;
+		esac
+	done
+}
+
+while choice=$(ui --cancel-label Exit --menu 'ROCK Pi 4 configuration' 0 0 6 \
+	info 'System information' hardware 'Hardware interfaces and audio' storage 'Storage & Persistence' alpine 'Alpine setup' system 'System and network settings' exit 'Exit'); do
+	case $choice in
+		system) "$helpers/system-menu";;
+		hardware) hardware;;
+		info) report rockpi-info rockpi-info;;
+		storage) storage;;
+		alpine) alpine;;
+		exit) break;;
+	esac
+done
+exit 0

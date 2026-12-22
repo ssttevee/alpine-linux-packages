@@ -1,0 +1,95 @@
+#!/bin/sh
+set -efu
+unset CDPATH
+cd /
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+config=/usr/libexec/rockpi4/configure-mounts
+owner=0
+group=0
+fail() {
+    echo "BLOCKED: $*" >&2
+    echo 'Stop writers. Preserve RAM and ROCKDATA separately before reboot. See DETACH.md.' >&2
+    exit 1
+}
+trusted() {
+    [ ! -L "$1" ] && [ -d "$1" ] || fail "unsafe or missing /$1"
+    meta=$(stat -c '%u:%g:%a' "$1" 2>/dev/null) || fail "cannot inspect /$1"
+    case $meta in "$owner:$group":[57][0145][0145]) ;; *) fail "unsafe permissions on /$1";; esac
+    if [ "${1##*/}" = root ]; then
+        [ "$meta" = "$owner:$group:700" ] || fail 'both root directories must be root:root 0700'
+    fi
+}
+contents() {
+    if [ "$1" = data ] && [ ! -L data ] && [ ! -e data ]; then echo absent; return; fi
+    trusted "$1"
+    entry=$(find "$1" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 1
+    if [ -n "$entry" ]; then echo populated; else echo empty; fi
+}
+[ $# = 0 ] || fail 'usage: detach-plan (offline review only; no arguments)'
+[ "$(id -u)" = "$owner" ] || fail 'run as root'
+preflight() {
+    trusted run
+    trusted etc
+    trusted mnt
+    [ ! -L etc/fstab ] && [ -f etc/fstab ] || fail 'unsafe fstab'
+    case $(stat -c '%u:%g:%a' etc/fstab) in "$owner:$group":[46][04][04]) ;; *) fail 'unsafe fstab permissions';; esac
+    [ ! -e run/rockpi4-mounts ] && [ ! -L run/rockpi4-mounts ] || fail 'another operation or stale lock'
+    state=$("$config" status 2>/dev/null) || fail 'verify media and managed fstab offline'
+    dev=$(printf '%s\n' "$state" | awk 'NR==1 && NF==4 {print $3}')
+    case $dev in /dev/mmcblk[01]p2) ;; *) fail 'unexpected device';; esac
+    names=$(printf '%s\n' "$state" | awk 'NR==2 && /^Selected: / {print substr($0,11)} END {if (NR!=2) exit 1}') || fail 'invalid status'
+    [ -n "$names" ] || fail 'missing selection'
+    for n in $names; do case $n in home|root|srv|data) ;; *) fail 'no supported managed block';; esac; done
+    # status checks the exact block. Also refuse unfamiliar external aliases.
+    boot=${state%% *}
+    source=$(awk -v boot="$boot" '
+        /^# rockpi4 mounts /,/^# rockpi4 end$/ {next}
+        /ROCKDATA|rockpi4 (mounts|end)/ {exit 1}
+        /^[[:space:]]*(#|$)/ {next}
+        NF<4 || NF>6 || /\\|\/\/|\/\.\.?($|\/|[[:space:]])/ || $4~/bind|move/ {exit 1}
+        $2=="/media/" boot && ++boot_rows>1 {exit 1}
+        $1=="/dev/" boot && $2=="/media/" boot && $3~/^(vfat|auto)$/ {next}
+        $1~/^UUID=/ && $2=="/media/" boot && $3=="vfat" && $4=="noauto,ro" && NF==6 && $5=="0" && $6=="0" {print $1; next}
+        $1=="/dev/cdrom" && $2=="/media/cdrom" && $3=="iso9660" && $4=="noauto,ro" {next}
+        $1=="/dev/usbdisk" && $2=="/media/usb" && $3=="vfat" && $4=="noauto,ro" {next}
+        $1~/^(none|proc|sysfs|devpts|tmpfs|shm|devtmpfs)$/ && $2~/^\/(proc|sys|dev|dev\/pts|dev\/shm|tmp)$/ && $3~/^(proc|sysfs|devpts|tmpfs|devtmpfs)$/ {next}
+        {exit 1}
+    ' etc/fstab) || fail 'unsupported entries outside managed fstab block'
+    if [ -n "$source" ]; then
+        actual=$("${config%/*}/alpine-cli" boot-uuid "$boot") && [ "$source" = "UUID=$actual" ] || fail 'unverified fstab boot UUID'
+    fi
+    number=$(cat "sys/class/block/${dev##*/}/dev" 2>/dev/null) || fail 'missing device number'
+    awk -v id="$number" -v src="$dev" '
+        function has(s,k) {return index("," s ",", "," k ",")}
+        function ro(s) {return has(s,"ro") && !has(s,"rw")}
+        BEGIN {if (id!~/^[0-9]+:[0-9]+$/) bad=1}
+        NF<10 || $(NF-3)!="-" || $3!~/^[0-9]+:[0-9]+$/ || $5!~/^\// {bad=1; next}
+        $5=="/" {roots++; if ($4!="/" || $(NF-2)!="tmpfs") bad=1}
+        $3==id || $(NF-1)==src || $5=="/mnt" {
+            count++
+            if ($3!=id || $4!="/" || $5!="/mnt" || $(NF-2)!="ext4" || $(NF-1)!=src ||
+                !ro($6) || !ro($NF) || !has($6,"nosuid") || !has($6,"nodev") || !has($6,"noexec") ||
+                !(has($NF,"norecovery") || has($NF,"noload"))) bad=1
+            next
+        }
+        $5~/^\/(mnt|home|root|data|srv)(\/|$)/ {bad=1}
+        END {exit (bad || roots!=1 || count!=1)}
+    ' proc/self/mountinfo 2>/dev/null || fail 'need offline tmpfs root, no binds and only verified ext4 /mnt ro,noload,nodev,nosuid,noexec'
+}
+preflight
+review() {
+    for name in $names; do
+        disk=$(contents "mnt/$name") || return 1
+        ram=$(contents "$name") || return 1
+        printf '/mnt/%s: %s; /%s: %s\n' "$name" "$disk" "$name" "$ram"
+    done
+}
+original="$state:$number"
+report=$(review) || fail 'cannot inspect both trees'
+preflight
+[ "$state:$number" = "$original" ] || fail 'media or selection changed'
+printf '%s\n' "$report"
+echo 'BLOCKED: no automatic disable. Verify independent backups and reconcile both trees offline.'
+echo 'Read-only review: skipped journal replay can hide changes. Empty does not mean safe.'
+echo 'Without a bind, writes go to volatile RAM; old files or credentials may reappear.'
+echo 'Verify restore on a separate copy, inspect the saved overlay and test a cold boot before restarting writers. See DETACH.md.'

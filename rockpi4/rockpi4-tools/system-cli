@@ -1,0 +1,206 @@
+#!/bin/sh
+set -efu
+unset ROOT LIBDIR name ZONE DIALOGOPTS
+export LC_ALL=C
+exec </dev/null
+etc=/etc
+rootdir=
+run() {
+	if [ "$topic" = ssh ] || [ "$topic" = ntp ]; then
+		/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C "$@"
+	else
+		"$@"
+	fi
+}
+apply() {
+	run "$@" >/dev/null 2>&1 || fail "$1 failed; check for partial changes."
+}
+unchanged() { echo 'Already configured.'; exit 0; }
+
+usage() {
+	echo 'Usage: system-cli hostname set NAME (--dry-run|--yes)'
+	echo '       system-cli timezone set AREA (--dry-run|--yes)'
+	echo '       system-cli ssh setup (openssh|dropbear) (--dry-run|--yes)'
+	echo '       system-cli ntp setup (busybox|chrony|openntpd) (--dry-run|--yes)'
+	echo '       system-cli (ssh|network|ntp) (enable|disable) (--dry-run|--yes)'
+	echo '       system-cli repositories (add|remove) (main|community) (--dry-run|--yes)'
+}
+invalid() { usage >&2; exit 2; }
+fail() { echo "$1" >&2; exit 1; }
+preview() {
+	printf '%s\n' "$1"
+	case $mode in
+		--dry-run) exit 0;;
+		--yes) [ "$(run id -u)" = 0 ] || fail 'Apply requires root.';;
+		*) invalid;;
+	esac
+}
+runlevel_state() {
+	boot=disable
+	set +f
+	for link in "$etc"/runlevels/*/"$svc"; do
+		[ -e "$link" ] || [ -L "$link" ] || continue
+		[ "$link" = "$etc/runlevels/$level/$svc" ] && [ -L "$link" ] &&
+			[ "$link" -ef "$etc/init.d/$svc" ] || fail "Unexpected $svc runlevel entry."
+		boot=enable
+	done
+	set -f
+}
+service_state() {
+	runlevel_state
+	live=enable
+	if run rc-service "$svc" status >/dev/null 2>&1; then :; else
+		[ "$?" = 3 ] || fail "Cannot determine $svc state; check OpenRC and installed services."
+		live=disable
+	fi
+}
+
+provider() {
+	case $topic:$1 in
+		ssh:openssh) pkg=openssh-server; init=openssh-server-common-openrc; svc=sshd;;
+		ssh:dropbear) pkg=dropbear; init=dropbear-openrc; svc=dropbear;;
+		ntp:busybox) pkg=busybox; init=busybox-openrc; svc=ntpd;;
+		ntp:chrony) pkg=chrony; init=chrony-openrc; svc=chronyd;;
+		ntp:openntpd) pkg=openntpd; init=openntpd-openrc; svc=openntpd;;
+		*) invalid;;
+	esac
+	daemon=$rootdir/usr/sbin/$svc
+	if [ "$svc" = openntpd ]; then daemon=$rootdir/usr/sbin/ntpd; fi
+}
+installed() {
+	if run apk info -e "$1" >/dev/null 2>&1; then return 0; else
+		[ "$?" = 1 ] || fail 'Cannot query installed packages.'
+		return 1
+	fi
+}
+verify_provider() {
+	installed "$pkg" && installed "$init" && [ -x "$etc/init.d/$svc" ] && [ -x "$daemon" ] ||
+		fail "Incomplete $svc installation; check packages and OpenRC."
+	case $svc in
+		ntpd) [ "$daemon" -ef "$rootdir/bin/busybox" ] || fail 'BusyBox ntpd is shadowed.';;
+		openntpd) [ ! "$daemon" -ef "$rootdir/bin/busybox" ] || fail 'Missing OpenNTPD executable.';;
+	esac
+	service_state
+}
+scan_providers() {
+	case $topic in ssh) options='openssh dropbear';; ntp) options='busybox chrony openntpd';; esac
+	active=; available=
+	for option in $options; do
+		provider "$option"
+		# Inspect all runlevels, including stale links, before any install.
+		if [ ! -e "$etc/init.d/$svc" ]; then runlevel_state; continue; fi
+		service_state
+		if [ "$live" = enable ] || [ "$boot" = enable ]; then
+			[ -z "$active" ] || fail 'Conflicting active providers.'
+			active=$option
+		fi
+		# Both init scripts invoke /usr/sbin/ntpd. OpenNTPD replaces the applet.
+		if [ "$svc" = ntpd ] && installed openntpd; then continue; fi
+		if [ -n "$available" ]; then available=multiple; else available=$option; fi
+	done
+	if [ -n "$1" ]; then
+		[ -z "$active" ] || [ "$active" = "$1" ] || fail "Disable $active before selecting $1."
+		if [ "$1" = busybox ] && installed openntpd; then fail 'OpenNTPD replaces BusyBox ntpd.'; fi
+		selected=$1
+	else
+		selected=${active:-$available}
+		if [ "$selected" = multiple ] && [ "$wanted" = disable ]; then
+			preview "disable $topic: all providers idle. Already configured."
+			exit 0
+		fi
+	fi
+	case $selected in ''|multiple) fail "No unique $topic provider; use setup.";; esac
+	provider "$selected"
+}
+
+if [ "$#" = 1 ] && [ "$1" = --help ]; then usage; exit; fi
+topic=${1-}
+case $topic:${2-} in
+	ssh:setup|ntp:setup) [ "$#" = 4 ] || invalid; mode=$4;;
+	ssh:*|network:*|ntp:*) [ "$#" = 3 ] || invalid; mode=$3;;
+	*) [ "$#" = 4 ] || invalid; mode=$4;;
+esac
+case $mode in --yes|--dry-run) ;; *) invalid;; esac
+case $1 in
+	repositories)
+		case $2 in add|remove) ;; *) invalid;; esac
+		case $3 in main|community) ;; *) invalid;; esac
+		release=$(cat "$etc/alpine-release") || fail 'Cannot read Alpine release.'
+		case $release in *[!0-9.]*|*..*|*.|*.*.*.*) fail 'Expected a stable Alpine release.';; esac
+		case $release in 3.[0-9]*.[0-9]*) ;; *) fail 'Expected Alpine 3.x.y.';; esac
+		url=https://dl-cdn.alpinelinux.org/alpine/v${release%.*}/$3
+		dir=$etc/apk/repositories.d
+		file=$dir/rockpi4-$3.list
+		preview "$2 $url via $file"
+		[ ! -L "$dir" ] && [ ! -L "$file" ] || fail 'Refusing repository symlink.'
+		if [ -e "$file" ]; then
+			[ -f "$file" ] && printf '%s\n' "$url" | cmp -s - "$file" || fail 'Refusing to modify an unexpected repository file.'
+			[ "$2" = remove ] || unchanged
+			apply rm "$file"
+			[ ! -e "$file" ] || fail 'Repository removal failed.'
+		else
+			[ "$2" = add ] || unchanged
+			umask 022
+			apply mkdir -p "$dir"
+			(set -C; printf '%s\n' "$url" > "$file") || fail 'Repository creation failed.'
+			printf '%s\n' "$url" | cmp -s - "$file" || fail 'Repository verification failed.'
+		fi;;
+	ssh|network|ntp)
+		level=default
+		case $2 in setup|enable|disable) ;; *) invalid;; esac
+		if [ "$1" != ntp ]; then echo 'Warning: may disconnect remote sessions. Have a local console ready.' >&2; fi
+		wanted=$2
+		if [ "$2" = setup ]; then
+			provider "$3"
+			if [ "$1" = ssh ]; then echo 'Warning: starting SSH exposes a network listener.' >&2; fi
+			preview "Install $pkg and $init if needed; enable $svc now and in OpenRC runlevel $level"
+			wanted=enable
+			scan_providers "$3"
+			missing=
+			for p in "$pkg" "$init"; do installed "$p" || missing="$missing $p"; done
+			if [ -n "$missing" ]; then
+				apply apk add --interactive=no $missing
+				scan_providers "$3"
+			fi
+			verify_provider
+		elif [ "$1" = network ]; then
+			svc=networking; level=boot
+			preview "$2 $svc now and in OpenRC runlevel $level"
+			service_state
+		else
+			scan_providers ''
+			verify_provider
+			preview "$2 $svc now and in OpenRC runlevel $level"
+		fi
+		case $wanted in
+			enable) action=start; update=add;;
+			disable) action=stop; update=del;;
+			*) invalid;;
+		esac
+		if [ "$live" = "$wanted" ] && [ "$boot" = "$wanted" ]; then unchanged; fi
+		if [ "$live" != "$wanted" ]; then
+			apply rc-service "$svc" "$action"
+			service_state
+			[ "$live" = "$wanted" ] || fail "Could not verify $svc $action; runlevel unchanged."
+		fi
+		[ "$boot" = "$wanted" ] || apply rc-update "$update" "$svc" "$level"
+		if [ "$1" = network ]; then service_state; else scan_providers "$selected"; verify_provider; fi
+		[ "$live" = "$wanted" ] && [ "$boot" = "$wanted" ] || fail 'Service verification failed.';;
+	timezone)
+		[ "$2" = set ] || invalid
+		case $3 in ''|none|[!a-zA-Z]*|*//*|*/|*[!a-zA-Z0-9_+/-]*) invalid;; esac
+		preview "Install tzdata and set timezone to $3"
+		zone=/usr/share/zoneinfo/$3
+		if [ -f "$etc/localtime" ] && [ "$(readlink "$etc/localtime" 2>/dev/null)" = "$zone" ]; then unchanged; fi
+		apply setup-timezone -i "$3"
+		[ -f "$etc/localtime" ] && [ "$(readlink "$etc/localtime" 2>/dev/null)" = "$zone" ] || fail 'Timezone verification failed.';;
+	hostname)
+		[ "$2" = set ] && [ "${#3}" -le 63 ] || invalid
+		case $3 in ''|[-.]*|*[-.]|*..*|*.-*|*-.*|*[!a-zA-Z0-9.-]*) invalid;; esac
+		preview "Set hostname to $3 in /etc/hostname"
+		[ ! -L "$etc/hostname" ] || fail 'Refusing hostname symlink.'
+		[ "$(cat "$etc/hostname" 2>/dev/null)" != "$3" ] || unchanged
+		apply setup-hostname "$3"
+		[ "$(cat "$etc/hostname" 2>/dev/null)" = "$3" ] || fail 'Hostname verification failed.';;
+	*) invalid;;
+esac

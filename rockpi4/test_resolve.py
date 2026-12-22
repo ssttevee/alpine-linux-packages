@@ -17,6 +17,8 @@ class Resolution(unittest.TestCase):
 
     def test_stable_selection(self):
         self.assertEqual(self.lock['version'], '3.24.4')
+        self.assertEqual(self.lock['linux-lts'], {
+            'version': '6.18.70-r0', 'commit': '358409ac212c1a82274cb677e76e883dd2482189'})
         with patch.object(resolve, 'query', return_value=self.records) as query:
             self.assertEqual(resolve.resolve('3.24.4', 'lts'), self.lock)
             query.assert_called_once_with('3.24')
@@ -27,10 +29,11 @@ class Resolution(unittest.TestCase):
             selected = resolve.resolve(None, 'lts')
             self.assertEqual(selected['version'], '3.25.1')
             self.assertEqual(selected, stable)
-            self.assertEqual(selected['linux-lts']['version'], '7.3.9-r0')
+            self.assertEqual(selected['linux-lts'], {
+                'version': '7.3.10-r0', 'commit': 'ce7676f682c4ee3534dce9e7c57ffc98942e9820'})
             query.assert_called_once_with('3.25')
             self.assertEqual(resolve.resolve('3.25.1', 'lts'), selected)
-            records[1]['version'] = '7.3.9-r1'
+            records[1]['version'] = '7.3.10-r1'
             with self.assertRaisesRegex(ValueError, 'drift'):
                 resolve.resolve('3.25.1', 'lts')
         with patch.object(resolve, 'query') as query:
@@ -48,6 +51,8 @@ class Resolution(unittest.TestCase):
             self.assertEqual(resolve.resolve('3.24.4', 'current'), dict(selected, kernel_source='edge/main'))
             query.assert_called_with('3.24', edge=True)
         self.assertEqual(selected['linux-lts'], current['linux-lts'])
+        self.assertEqual(selected['linux-lts'], {
+            'version': '7.3.10-r0', 'commit': '772649b9a3d703828c5419e5294287a055515e5d'})
         self.assertEqual(selected['alpine-release'], self.lock['alpine-release'])
         self.assertEqual(selected['branch'], '3.24')
         self.assertNotEqual(selected['linux-lts'], self.lock['linux-lts'])

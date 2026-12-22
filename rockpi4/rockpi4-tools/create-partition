@@ -1,0 +1,194 @@
+#!/bin/sh
+set -eu
+set -o pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+fail() { echo "create-partition: $*" >&2; exit 1; }
+need() { "$@" || fail "check failed: $*"; }
+case ${1-}:$# in
+    plan:1|apply:2) ;;
+    *) fail 'usage: create-partition plan | create-partition apply TOKEN' ;;
+esac
+need test "$(id -u)" = 0
+exec 9>/run/rockpi4-install.lock
+flock -n 9 || fail 'another storage operation is running'
+w=$(mktemp -d /run/partition.XXXXXX)
+trap 'rm -rf "$w"' EXIT
+trap 'exit 1' HUP INT TERM
+
+boot() {
+    printf 'radxa,rockpi4b-plus\0radxa,rockpi4\0rockchip,rk3399\0' | cmp - /proc/device-tree/compatible || fail 'not a ROCK Pi 4B+'
+    selected=$(/usr/libexec/rockpi4/media boot)
+    case $selected in
+        'mmcblk0p1 /media/mmcblk0p1') b=mmcblk0; kind=MMC ;;
+        'mmcblk1p1 /media/mmcblk1p1') b=mmcblk1; kind=SD ;;
+        *) fail 'ambiguous or unsupported boot selection' ;;
+    esac
+    d=/dev/$b; s=/sys/block/$b; p=${d}p2
+    need grep -q '^alpine-rock-pi-4b-plus-' "${selected#* }/.alpine-release"
+    set -- /sys/block/loop*/loop/backing_file
+    need test "$#" = 1
+    need test "$(cat "$s/device/type")" = "$kind"
+    cid=$(cat "$s/device/cid")
+    need test "${#cid}" = 32
+    case $cid in *[!0-9a-f]*|00000000000000000000000000000000) fail 'invalid CID';; esac
+    sectors=$(cat "$s/size")
+    case $sectors in ''|0*|*[!0-9]*) fail 'invalid sector count';; esac
+    need test "$sectors" -le 4294967295
+    length=$((sectors - 2097152))
+    need test "$length" -ge 262144
+    need test "$(cat "$s/queue/logical_block_size")" = 512
+    need test "$(cat "$s/ro")" = 0
+    minor=$(cat "$s/dev"); minor=${minor#179:}
+    case $minor in ''|*[!0-9]*) fail 'invalid MMC minor';; esac
+    boot_id=$(cat /proc/sys/kernel/random/boot_id)
+    need test -n "$boot_id"
+    identity=$boot_id:$b:$cid:$minor:$sectors
+}
+
+node() {
+    [ -b "$1" ] && [ ! -L "$1" ] || fail "missing or aliased $1"
+    need test "$(cat "$2/dev")" = "179:$3"
+    need test "$(stat -Lc '%t:%T' "$1")" = "$(printf 'b3:%x' "$3")"
+    holders=$(ls -A "$2/holders")
+    need test -z "$holders"
+}
+
+check_nodes() {
+    node "$d" "$s" "$minor"
+    node "${d}p1" "$s/${b}p1" "$((minor+1))"
+    need test "$(cat "$s/${b}p1/partition")" = 1
+    need test "$(cat "$s/${b}p1/start")" = 32768
+    need test "$(cat "$s/${b}p1/size")" = 2064384
+    set -- "$s/${b}p"[0-9]*
+    need test "$#" = "$parts"
+    set -- "${d}p"[0-9]*
+    need test "$#" = "$parts"
+    if [ "$parts" = 2 ]; then
+        node "$p" "$s/${b}p2" "$((minor+2))"
+        need test "$(cat "$s/${b}p2/partition")" = 2
+        need test "$(cat "$s/${b}p2/start")" = 2097152
+        need test "$(cat "$s/${b}p2/size")" = "$length"
+    else
+        need test ! -e "$p"
+        need test ! -L "$p"
+    fi
+    need awk 'NR!=1 || $1!="Filename" {exit 1} END {if(NR!=1)exit 1}' /proc/swaps
+    need awk -v disk="179:$minor" -v data="179:$((minor+2))" \
+        '$3==disk || $3==data {exit 1} END {if (!NR) exit 1}' /proc/self/mountinfo
+}
+
+hex() { od -An -v -tx1 -j "$2" -N "$3" "$1" | tr -d ' \n'; }
+layout() {
+    dd if="$d" bs=512 count=2 iflag=direct status=none of="$w/front"
+    dd if="$d" bs=512 skip=$((sectors-1)) count=1 iflag=direct status=none of="$w/end"
+    need test "$(stat -c %s "$w/front")" = 1024
+    need test "$(stat -c %s "$w/end")" = 512
+    first=$(hex "$w/front" 512 8); last=$(hex "$w/end" 0 8)
+    need test "$first" != 4546492050415254
+    need test "$last" != 4546492050415254
+    dd if="$w/front" bs=512 count=1 of="$w/mbr" status=none
+    need test "$(hex "$w/mbr" 446 1)" = 80
+    need test "$(hex "$w/mbr" 450 1)" = 0c
+    need test "$(hex "$w/mbr" 454 8)" = 0080000000801f00
+    need test "$(hex "$w/mbr" 478 32)" = "$(printf '%064d' 0)"
+    need test "$(hex "$w/mbr" 510 2)" = 55aa
+    if [ "$(hex "$w/mbr" 462 16)" = 00000000000000000000000000000000 ]; then
+        parts=1
+    else
+        parts=2
+    fi
+}
+
+# Hash the loader area and all FAT bytes. Reject short reads even if dd
+# exits successfully. Sector zero is compared separately.
+protected() {
+    dd if="$d" bs=1M count=1024 iflag=direct status=noxfer 2>"$w/stats" |
+        { dd bs=512 count=1 of="$w/first" status=none && cat; } | sha256sum > "$w/hash"
+    need grep -Fxq '1024+0 records in' "$w/stats"
+    need cmp "$w/first" "$w/mbr"
+    digest=$(cut -d' ' -f1 "$w/hash")
+}
+
+# Validate the proposed sector independently of the byte encoder. The
+# target is little-endian; only the second 16-byte slot may change.
+validate() {
+    need test "$(stat -c %s "$1")" = 512
+    need cmp -n 462 "$w/original" "$1"
+    need cmp "$w/original" "$1" 478 478
+    need test "$(hex "$1" 462 1)" = 00
+    need test "$(hex "$1" 466 1)" = 83
+    need test "$(od -An -tu4 -j 470 -N 4 "$1" | tr -d ' ')" = 2097152
+    need test "$(od -An -tu4 -j 474 -N 4 "$1" | tr -d ' ')" = "$length"
+}
+propose() {
+    cp "$w/original" "$w/new"
+    {
+        printf '\000\376\377\377\203\376\377\377\000\000\040\000'
+        for shift_by in 0 8 16 24; do
+            printf "\\$(printf '%03o' "$(( (length >> shift_by) & 255 ))")"
+        done
+    } | dd of="$w/new" bs=1 seek=462 conv=notrunc status=none
+    validate "$w/new"
+}
+recheck() {
+    boot
+    [ "$identity" = "$expected" ] || fail 'device changed'
+    layout
+    need cmp "$w/mbr" "$1"
+    check_nodes
+}
+rockdata() {
+    blkid -p -o export "$p" > "$w/probe" || fail 'cannot identify p2; inspect offline'
+    need grep -Fxq TYPE=ext4 "$w/probe"
+    need grep -Fxq LABEL=ROCKDATA "$w/probe"
+}
+
+boot
+expected=$identity
+# Check the disk node before any raw reads.
+node "$d" "$s" "$minor"
+layout
+check_nodes
+cp "$w/mbr" "$w/original"
+if [ "$parts" = 2 ]; then
+    [ "$1" = plan ] || fail 'p2 exists; refusing apply'
+    validate "$w/mbr"
+    rockdata
+    echo "$p already provisioned (ext4 ROCKDATA); no changes."
+    exit 0
+fi
+for tool in partx mkfs.ext4 blkid; do
+    path=$(command -v "$tool") || fail "missing $tool"
+    need test -x "$path"
+done
+blkid --version | grep -q util-linux || fail 'util-linux blkid required'
+propose
+protected
+before=$digest
+recheck "$w/original"
+token=$(printf '%s\n' "$identity" "$digest" | cat - "$w/new" "$w/end" | sha256sum | cut -d' ' -f1)
+need test "${#token}" = 64
+echo "WARNING: stale data after the boot partition may be destroyed. Back up $d first." >&2
+echo "$kind $d ($sectors sectors): add $p at 2097152 for $length sectors; format ext4 ROCKDATA."
+if [ "$1" = plan ]; then
+    echo "CONFIRM $token"
+    exit 0
+fi
+[ "$2" = "$token" ] || fail 'confirmation mismatch; run plan again'
+validate "$w/new"
+recheck "$w/original"
+echo 'Writing MBR. If interrupted or unsuccessful, inspect offline; do not retry blindly.' >&2
+dd if="$w/new" of="$d" bs=512 count=1 conv=fsync,notrunc status=none
+layout
+need cmp "$w/new" "$w/mbr"
+partx --add --nr 2:2 "$d"
+i=0
+while [ ! -e "$p" ] && [ "$i" -lt 5 ]; do sleep 1; i=$((i+1)); done
+recheck "$w/new"
+protected
+[ "$digest" = "$before" ] || fail 'loader area or FAT changed; inspect offline'
+recheck "$w/new"
+mkfs.ext4 -q -m 1 -L ROCKDATA -E nodiscard,lazy_itable_init=1,lazy_journal_init=0 "$p" </dev/null
+rockdata
+echo "Created $p (ext4 ROCKDATA); left unmounted."

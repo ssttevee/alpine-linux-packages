@@ -1,0 +1,106 @@
+#!/bin/sh
+set -eu
+cd /
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { echo "media: $*" >&2; exit 1; }
+if [ "$#" != 0 ]; then
+    [ "$#" = 1 ] && [ "$1" = boot ] || fail 'usage: media [boot]'
+fi
+mp=$(awk '
+    /^[[:space:]]*(#|$)/ {next}
+    NF == 1 && $1 ~ /^https:\/\/[[:alnum:]]/ {next}
+    /^\/media\/mmcblk[01]p1\/apks$/ {sub(/\/apks$/, ""); print; next}
+    {exit 1}
+' etc/apk/repositories) || fail repositories
+case $mp in /media/mmcblk[01]p1) ;; *) fail 'no unique local repository';; esac
+part=${mp##*/}
+disk=${part%p1}
+sys=sys/block/$disk
+[ -s etc/alpine-release ] && printf 'Radxa ROCK Pi 4B+\000' | cmp - proc/device-tree/model >/dev/null || fail 'wrong system'
+awk -v repo="$mp/apks" '
+    {for (i=1; i<=NF; i++) {
+        if ($i ~ /^alpine_repo=/ && (++seen != 1 || $i != "alpine_repo=" repo)) bad=1
+        if ($i ~ /^(root|apkovl|modloop)=/ || $i == "--") bad=1
+    }}
+    END {exit (NR != 1 || !seen || bad)}
+' proc/cmdline || fail cmdline
+case "$disk:$(cat "$sys/device/type")" in mmcblk0:MMC|mmcblk1:SD) ;; *) fail 'wrong card type';; esac
+
+# sys/block/<parent>/<partition> proves parentage independently of /dev.
+node() {
+    [ -b "dev/$1" ] && [ ! -L "dev/$1" ] || fail "missing node $1"
+    id=$(cat "$2/dev") || fail "$1 sysfs"
+    hex=$(stat -Lc '0x%t 0x%T' "dev/$1") || fail "$1 stat"
+    set -- $hex
+    [ "$#" = 2 ] && [ "$(printf '%d:%d' "$1" "$2")" = "$id" ] || fail 'node mismatch'
+    printf '%s\n' "$id"
+}
+parent=$(node "$disk" "$sys")
+fat=$(node "$part" "$sys/$part")
+[ "$parent" != "$fat" ] && [ "$(cat "$sys/$part/partition")" = 1 ] || fail 'wrong boot partition'
+
+# Linux reports start and size in 512-byte sectors. Accept only canonical
+# positive decimal counts that fit safely in signed 64-bit arithmetic.
+sectors() {
+    count=$(cat "$1/size") || fail 'missing sector count'
+    case $count in ''|0*|*[!0-9]*) fail 'invalid sector count';; esac
+    [ "${#count}" -le 18 ] || fail 'sector count overflow'
+    printf '%s\n' "$count"
+}
+capacity=$(sectors "$sys")
+[ "$(cat "$sys/queue/logical_block_size")" = 512 ] &&
+    [ "$(cat "$sys/$part/start")" = 32768 ] &&
+    [ "$(cat "$sys/$part/size")" = 2064384 ] &&
+    [ "$capacity" -ge 2097152 ] || fail 'wrong boot geometry'
+
+# Check both mount and superblock flags. Reject aliases and obscured paths.
+loop=$(awk -v mp="$mp" -v fat="$fat" -v src="/dev/$part" '
+    function ro(s) {return s ~ /^ro(,|$)/ && s !~ /(^|,)rw(,|$)/}
+    $5=="/" {roots++; if ($(NF-2)!="tmpfs") bad=1}
+    $3==fat || $5 ~ /^\/media\/mmcblk[01]p1$/ || $(NF-1) ~ /^\/dev\/mmcblk[01]p1$/ {
+        boots++
+        if ($3!=fat || $4!="/" || $5!=mp || !ro($6) || !ro($NF) || $(NF-2)!="vfat" || $(NF-1)!=src) bad=1
+    }
+    index($5,mp "/")==1 || index($5,"/.modloop/")==1 {bad=1}
+    $5=="/.modloop" {
+        loops++
+        if ($4!="/" || !ro($6) || !ro($NF) || $(NF-2)!="squashfs" || $(NF-1)!~/^\/dev\/loop[0-9]+$/) bad=1
+        print substr($(NF-1),6), $3
+    }
+    END {exit (bad || roots!=1 || boots!=1 || loops!=1)}
+' proc/self/mountinfo) || fail 'unexpected mounts'
+name=${loop% *}
+[ "$(node "$name" "sys/block/$name")" = "${loop#* }" ] || fail 'loop node mismatch'
+[ "$(cat "sys/block/$name/loop/backing_file")" = "$mp/boot/modloop-rockpi4" ] &&
+    [ -s ".$mp/boot/modloop-rockpi4" ] && [ -f ".$mp/apks/.boot_repository" ] &&
+    [ -s ".$mp/apks/aarch64/APKINDEX.tar.gz" ] || fail 'incomplete boot medium'
+if [ "$#" = 1 ]; then
+    printf '%s %s\n' "$part" "$mp"
+    exit 0
+fi
+
+data=${disk}p2
+dev=$(node "$data" "$sys/$data")
+[ "$dev" != "$fat" ] && [ "$dev" != "$parent" ] &&
+    [ "$(cat "$sys/$data/partition")" = 2 ] || fail 'wrong data partition'
+length=$(sectors "$sys/$data")
+[ "$(cat "$sys/$data/start")" = 2097152 ] &&
+    [ "$length" -le "$((capacity - 2097152))" ] || fail 'wrong data geometry'
+
+# util-linux blkid: bypass cached metadata for both the direct probe and
+# the system-wide lookup. Never source or evaluate filesystem metadata.
+tags=$(blkid -p -o export "dev/$data") || fail 'data probe failed'
+uuid=$(printf '%s\n' "$tags" | awk '
+    /^TYPE=/ {types++; type=$0}
+    /^LABEL=/ {labels++; label=$0}
+    /^UUID=/ {ids++; id=substr($0,6)}
+    END {
+        if (types!=1 || type!="TYPE=ext4" || labels!=1 || label!="LABEL=ROCKDATA" || ids!=1) exit 1
+        if (id ~ /[^0-9a-f-]/ || id !~ /[1-9a-f]/ || split(id,u,"-")!=5 ||
+            length(u[1])!=8 || length(u[2])!=4 || length(u[3])!=4 || length(u[4])!=4 || length(u[5])!=12) exit 1
+        print id
+    }
+') || fail 'expected ROCKDATA ext4 with UUID'
+matches=$(blkid -c /dev/null -t "UUID=$uuid" -o device) || fail 'UUID scan failed'
+[ "$matches" = "/dev/$data" ] || fail 'UUID missing or ambiguous'
+printf '%s %s /dev/%s %s\n' "$part" "$mp" "$data" "$uuid"

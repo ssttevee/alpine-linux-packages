@@ -3,6 +3,8 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 volume=
 trust=(--tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755)
+base_packages=(rockpi4b-plus-firmware-1.0.0-r2 u-boot-rockpi4-2026.07-r2)
+extras=(rockpi4-tools-0.5.0-r2 rockpi4b-plus-ucm-1.0.0-r0)
 
 resolve_release() {
     local fields
@@ -22,12 +24,12 @@ cp "$HOME/packages/rockpi4/aarch64/$1.apk" aarch64/
 tar cf - keys aarch64'
 
 firmware() {
-    tar -C "$here/rockpi4b-plus-firmware" -cf - APKBUILD test.sh |
+    tar -C "$here/rockpi4b-plus-firmware" -cf - APKBUILD test.sh LICENSE.rockchip LICENSE.rkwifibt NOTICE |
         docker run --rm -i "alpine:$branch" sh -ec '
             mkdir /test; cd /test; tar xf -
             sh test.sh >&2
             HOME=/home/builder
-            '"$export_apk" sh rockpi4b-plus-firmware-1.0.0-r1 |
+            '"$export_apk" sh "${base_packages[0]}" |
         tar --keep-old-files -C "$out" -xf -
 }
 
@@ -39,9 +41,22 @@ loader() {
             tar xf -; mkdir -p rockpi4/u-boot-rockpi4 distfiles
             mv APKBUILD rockpi4/u-boot-rockpi4/
             sh test.sh >&2
-            '"$export_apk" sh u-boot-rockpi4-2026.07-r2 |
+            '"$export_apk" sh "${base_packages[1]}" |
         tar --keep-old-files -C "$out" -xf -
 }
+
+optional_packages() (
+    local stage package
+    stage=$(mktemp -d) || return 1
+    trap 'rm -rf "$stage"' EXIT
+    stage=$(cd "$stage" && pwd) || return 1
+    for package in "${extras[@]}"; do
+        sh "$here/${package%-*-*}/test.sh" "$stage/$package" || return 1
+        out=$stage/$package check_export 1 "$package" || return 1
+        tar -C "$stage/$package" -cf - keys "aarch64/$package.apk" |
+            tar --keep-old-files -C "$out" -xf - || return 1
+    done
+)
 
 prepare_kernel() {
     image=$(docker build --build-arg "ALPINE_BRANCH=$branch" -q - < "$here/linux-rockpi4/Containerfile")
@@ -101,6 +116,16 @@ kernel() {
 
 check_export() (
     shopt -s dotglob nullglob
+    local expected=("${base_packages[@]}") file
+    case $1 in
+        1) expected=("${2:?}") ;;
+        2) ;;
+        3) expected+=("linux-rockpi4-$kernel_version") ;;
+        4) expected+=("${extras[@]}") ;;
+        5) expected+=("linux-rockpi4-$kernel_version" "${extras[@]}") ;;
+        *) return 1 ;;
+    esac
+    [[ ! -L $out/keys && ! -L $out/aarch64 ]] || return 1
     local entries=("$out"/*) key_files=("$out"/keys/*) apk_files=("$out"/aarch64/*)
     local keys=("$out"/keys/*.rsa.pub) packages=("$out"/aarch64/*.apk)
     [[ ${#entries[@]} == 2 && ${#keys[@]} == "$1" && ${#packages[@]} == "$1" &&
@@ -108,12 +133,51 @@ check_export() (
     for file in "${keys[@]}" "${packages[@]}"; do
         [[ -f $file && ! -L $file && -s $file ]] || return 1
     done
+    # APK v2: bind each signed control record to its filename and exactly
+    # one distinct exported public key. apk verify checks the signatures below.
+    python3 - "$out" "${expected[@]}" <<'PY' || return 1
+import base64, pathlib, re, sys, tarfile
+
+root = pathlib.Path(sys.argv[1])
+unused = {p.name: p for p in (root / 'keys').iterdir()}
+seen = set()
+for package in sys.argv[2:]:
+    path = root / 'aarch64' / (package + '.apk')
+    if not path.is_file():
+        sys.exit(f'Missing {package}')
+    with tarfile.open(path, 'r:gz') as apk:
+        sig, info = apk.next(), apk.next()
+        if not sig or not sig.isfile() or not info or not info.isfile() or info.name != '.PKGINFO':
+            sys.exit(f'Unexpected signature or control record: {package}')
+        match = re.fullmatch(r'\.SIGN\.RSA(?:256|512)?\.(.+)', sig.name)
+        key = match and unused.pop(match[1], None)
+        if not key:
+            sys.exit(f'Missing or reused signer: {package}')
+        pem = key.read_bytes().splitlines()
+        if pem[:1] != [b'-----BEGIN PUBLIC KEY-----'] or pem[-1:] != [b'-----END PUBLIC KEY-----']:
+            sys.exit(f'Invalid public key: {key.name}')
+        der = base64.b64decode(b''.join(pem[1:-1]), validate=True)
+        if der in seen:
+            sys.exit('Duplicate public key')
+        seen.add(der)
+        fields = apk.extractfile(info).read().decode().splitlines()
+        name, version, release = package.rsplit('-', 2)
+        if f'pkgname = {name}' not in fields or f'pkgver = {version}-{release}' not in fields:
+            sys.exit(f'Unexpected package identity: {package}')
+if unused:
+    sys.exit('Unused signing key')
+PY
     tar -C "$out" -cf - keys aarch64 |
         docker run --rm -i --network none "alpine:$branch" sh -ec '
             tar xf -; apk --keys-dir /keys verify /aarch64/*.apk'
 )
 
 main() {
+    local with_tools=${ROCKPI4_WITH_TOOLS-0}
+    case $with_tools in
+        0|1) ;;
+        *) echo 'Expected ROCKPI4_WITH_TOOLS=0 or 1' >&2; exit 2 ;;
+    esac
     if [[ ${1-} == --check ]]; then
         shift
         exec python3 "$here/resolve.py" --kernel="${KERNEL_TRACK-lts}" -- ${ALPINE_VERSION+"$ALPINE_VERSION"} "$@"
@@ -128,8 +192,9 @@ main() {
     trap cleanup EXIT
     firmware
     loader
+    if [[ $with_tools == 1 ]]; then optional_packages; fi
     prepare_kernel
     kernel
-    check_export 3
+    check_export "$((3 + 2 * with_tools))"
 }
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

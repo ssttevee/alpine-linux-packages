@@ -1,0 +1,82 @@
+#!/bin/sh
+set -efu
+base=
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+exec </dev/null
+fail() { echo "network-cli: $*" >&2; exit 1; }
+invalid() {
+	echo 'Usage: network-cli dhcp IFACE (--dry-run|--yes)
+       network-cli static IFACE CIDR GATEWAY (--dry-run|--yes)' >&2
+	exit 2
+}
+render() {
+	printf 'auto lo\niface lo inet loopback\n\nauto %s\niface %s inet %s\n' "$iface" "$iface" "$method"
+	if [ "$method" = static ]; then printf '	address %s\n	gateway %s\n' "$cidr" "$gateway"; fi
+}
+valid_static() {
+	case $cidr$gateway in *[!0-9./]*) return 1;; esac
+	awk -v addr="$cidr" -v gw="$gateway" '
+	function ipv4(s, a,i,n) {
+		if (split(s,a,"[.]") != 4) exit 1
+		for (i=1;i<=4;i++) {
+			if (a[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || a[i]+0 > 255) exit 1
+			n=n*256+a[i]
+		}
+		if (a[1]==0 || a[1]==127 || a[1]>=224) exit 1
+		return n
+	}
+	BEGIN {
+		if (split(addr,p,"/")!=2 || p[2] !~ /^([1-9]|[12][0-9]|30)$/) exit 1
+		x=ipv4(p[1]); y=ipv4(gw); size=2^(32-p[2]); net=int(x/size)*size
+		end=net+size-1
+		if (x==y || x<=net || x>=end || y<=net || y>=end) exit 1
+	}'
+}
+case ${1-}:$# in
+	dhcp:3) mode=$3;;
+	static:5) cidr=$3 gateway=$4 mode=$5; valid_static || invalid;;
+	*) invalid;;
+esac
+method=$1 iface=$2
+case $mode in --dry-run|--yes) ;; *) invalid;; esac
+case $iface in ''|lo|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) invalid;; esac
+[ "${#iface}" -le 15 ] || invalid
+[ -d "$base/sys/class/net/$iface" ] || fail 'Network interface not found.'
+
+dir=$base/etc/network
+file=$dir/interfaces
+safe_dir() {
+	[ ! -L "$base/etc" ] && [ ! -L "$dir" ] && { [ ! -e "$dir" ] || [ -d "$dir" ]; } ||
+		fail 'Unsafe /etc/network directory.'
+	if [ -L "$file.d" ] || [ -e "$file.d" ]; then
+		[ ! -L "$file.d" ] && [ -d "$file.d" ] && entries=$(ls -A "$file.d") && [ -z "$entries" ] ||
+			fail 'Refusing unmanaged /etc/network/interfaces.d.'
+	fi
+}
+matches() {
+	[ ! -L "$1" ] && [ -f "$1" ] && render | cmp -s - "$1"
+}
+safe_dir
+if [ -e "$file" ] || [ -L "$file" ]; then
+	matches "$file" || fail 'Refusing to replace an existing /etc/network/interfaces.'
+	echo 'Already configured.'
+	exit 0
+fi
+echo 'Create /etc/network/interfaces via setup-interfaces -i. No live restart. Applying later may disconnect remote sessions.'
+render
+[ "$mode" = --yes ] || exit 0
+[ "$(id -u)" = 0 ] || fail 'Apply requires root.'
+umask 022
+mkdir -p "$dir" || fail 'Cannot create /etc/network.'
+safe_dir
+# Stock -i truncates its target and can mask write errors. Use a private
+# prefix on the same filesystem, verify it, then publish without replacing.
+stage=$(mktemp -d "$dir/.rockpi.XXXXXXXX") || fail 'Cannot prepare interfaces.'
+trap 'rm -rf "$stage"' EXIT
+candidate=$stage/etc/network/interfaces
+render | env -i PATH="$base/bin:$PATH" LC_ALL=C setup-interfaces -i -p "$stage" || fail 'setup-interfaces failed.'
+[ ! -L "$stage/etc" ] && [ ! -L "$stage/etc/network" ] && matches "$candidate" || fail 'setup-interfaces verification failed.'
+safe_dir
+ln -T "$candidate" "$file" || fail 'Cannot create /etc/network/interfaces without replacement.'
+matches "$file" || fail 'Check /etc/network/interfaces: verification failed.'
+echo 'Verified /etc/network/interfaces. Diskless: review and commit separately.'

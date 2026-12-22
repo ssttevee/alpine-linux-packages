@@ -1,0 +1,237 @@
+#!/bin/sh
+# Shared policy around the unmodified Alpine image writer.
+set -eu -o pipefail
+cd /
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin TMPDIR=/run
+unset DIALOGOPTS DIALOG_OK DIALOG_CANCEL DIALOG_ESC DIALOG_ERROR DIALOG_EXTRA DIALOG_HELP
+umask 077
+helpers=/usr/libexec/rockpi4
+writer=$helpers/install-emmc.sh
+ui() { dialog --stdout --title 'Install Alpine to eMMC' "$@"; }
+stop() {
+    [ "$mode" = dialog ] && ui --msgbox "$1" 0 0 || printf '%s\n' "$1" >&2
+    exit 1
+}
+cancel() { exit 0; }
+usage() {
+    printf '%s\n' 'Usage: installer [check SHA [--erase-existing [LAYOUT_SHA256]]]' \
+        '       installer write SHA CID --backup-confirmed [--erase-existing LAYOUT_SHA256] [--clear-backup-gpt]' >&2
+    exit 2
+}
+valid_sha() {
+    case $1 in *[!0-9a-f]*) return 1;; esac
+    [ "${#1}" = 64 ]
+}
+valid_cid() {
+    case $1 in *[!0-9a-f]*|00000000000000000000000000000000) return 1;; esac
+    [ "${#1}" = 32 ]
+}
+clear=no
+erase=no
+expected=
+case ${1-} in
+    '') [ "$#" = 0 ] || usage; mode=dialog;;
+    check)
+        valid_sha "${2-}" || usage
+        mode=check; sha=$2; shift 2
+        if [ "$#" -gt 0 ]; then
+            [ "$1" = --erase-existing ] || usage
+            erase=yes; shift
+            if [ "$#" -gt 0 ]; then valid_sha "$1" || usage; expected=$1; shift; fi
+        fi
+        [ "$#" = 0 ] || usage;;
+    write)
+        valid_sha "${2-}" && valid_cid "${3-}" && [ "${4-}" = --backup-confirmed ] || usage
+        mode=write; sha=$2; answer=$3; shift 4
+        if [ "${1-}" = --erase-existing ]; then
+            valid_sha "${2-}" || usage
+            erase=yes; expected=$2; shift 2
+        fi
+        if [ "${1-}" = --clear-backup-gpt ]; then clear=yes; shift; fi
+        [ "$#" = 0 ] || usage;;
+    *) usage;;
+esac
+if [ "$(id -u)" != 0 ]; then
+    if [ "$mode" = dialog ]; then stop 'Run interactively as root without arguments.'; fi
+    stop 'Run as root.'
+fi
+
+# media boot checks the running system; the writer additionally requires
+# an exact SD repository/modloop and rejects busy eMMC or active swap.
+identity() {
+    boot=$("$helpers/media" boot) || return 1
+    [ "$boot" = 'mmcblk1p1 /media/mmcblk1p1' ] || return 1
+    target=$(cat sys/block/mmcblk0/device/cid) || return 1
+    source=$(cat sys/block/mmcblk1/device/cid) || return 1
+    valid_cid "$target" && valid_cid "$source" || return 1
+    [ "$target" != "$source" ] || return 1
+    sectors=$(cat sys/block/mmcblk0/size) || return 1
+    case $sectors in ''|0*|*[!0-9]*) return 1;; esac
+    [ "${#sectors}" -le 10 ] && [ "$sectors" -ge 2097152 ] && [ "$sectors" -le 4294967295 ] || return 1
+    printf '%s %s %s\n' "$target" "$source" "$sectors"
+}
+initial=$(identity) || stop 'Requires a pristine read-only SD boot (mmcblk1p1) and identifiable eMMC (mmcblk0).'
+cid=${initial%% *}
+sectors=${initial##* }
+sd=${initial#* }
+sd=${sd% *}
+if [ "$mode" = dialog ]; then
+    sha=$(ui --inputbox 'Enter the independently trusted raw SHA256 (64 lowercase hex digits) of the exact uncompressed 1 GiB release. Never use a hash from this card or the compressed file. This runs a check only.' 0 0) || cancel
+    valid_sha "$sha" || stop 'Invalid raw SHA256.'
+    ui --infobox 'Checking SD image and eMMC. No write requested. Please wait.' 0 0 || cancel
+    # Only offer replacement for a layout visible before preflight. A
+    # partition appearing later must not switch an ordinary install to it.
+    for node in sys/block/mmcblk0/mmcblk0p*; do
+        case ${node##*/} in mmcblk0p1) continue;; esac
+        if [ -d "$node" ]; then erase=yes; break; fi
+    done
+fi
+# dd emits statistics on stderr; only stdout is the preflight protocol.
+work=$(mktemp -d) || stop 'Cannot capture preflight diagnostics.'
+trap 'rm -rf "$work"' EXIT
+errors=$work/errors
+# Bracket the writer's paired-GPT validation (including CRCs and bounds)
+# with exact snapshots. Neither offsets nor lengths come from disk data.
+snapshot() {
+    dd if=dev/mmcblk0 of="$work/front" bs=512 count=34 status=none &&
+    dd if=dev/mmcblk0 of="$work/back" bs=512 skip=$((sectors-33)) count=33 status=none &&
+    [ "$(wc -c < "$work/front")" -eq 17408 ] && [ "$(wc -c < "$work/back")" -eq 16896 ] || return 1
+    { printf 'rockpi4-erase-v1 %s %s %s\n' "$cid" "$sectors" "$sha" &&
+        cat "$work/front" "$work/back"; } | sha256sum | cut -d' ' -f1
+}
+if [ "$erase" = yes ]; then
+    token=$(snapshot) && valid_sha "$token" || stop 'Cannot snapshot GPT.'
+fi
+report=$("$writer" "$sha" 2>"$errors") || stop "Preflight failed. No write requested.
+$(cat "$errors")"
+name=$(cat sys/block/mmcblk0/device/name) || stop 'Cannot read eMMC name.'
+case $name in ''|*[!A-Za-z0-9._-]*) stop 'Unexpected eMMC name.';; esac
+header="Target: /dev/mmcblk0 $name CID=$cid"
+end=$((sectors - 1))
+range="LBA $((end - 32))..$end (33 sectors)"
+case $report in
+    "$header
+CHECK ONLY: no write requested") gpt=no;;
+    "$header
+GPT detected: inspecting LBA 1 and $end
+Backup GPT: $range
+CHECK ONLY: no write requested") gpt=yes;;
+    *) stop 'Unexpected preflight output or changed target. No write requested.';;
+esac
+
+# Kernel nodes can lag the disk. Also reject any nonempty on-disk slot
+# beyond p1, including unused entries containing stale information.
+empty_slots() {
+    bytes=$(od -An -v -tx1 -j "$1" -N "$2" dev/mmcblk0) || return 1
+    hex=$(printf '%s' "$bytes" | tr -d ' \n') || return 1
+    [ "${#hex}" = "$((2 * $2))" ] || return 1
+    case $hex in *[!0]*) return 1;; esac
+}
+# Compare every used slot to the kernel. Never display GPT names.
+layout() {
+    od -An -v -tu4 -w128 -j1024 -N16384 "$work/front" | awk '
+        NF!=32 {exit 1}
+        !$1 && !$2 && !$3 && !$4 {for(i=5;i<=32;i++) if($i) exit 1; next}
+        $10 || $12 || $9>$11 {exit 1}
+        {printf "%d %.0f %.0f\n",NR,$9,$11-$9+1; n++}
+        END {if(NR!=128 || n<2) exit 1}' > "$work/rows" || return 1
+    cut -d' ' -f1 "$work/rows" > "$work/numbers" || return 1
+    while read -r number start length; do
+        dir=sys/block/mmcblk0/mmcblk0p$number
+        [ "$dir" -ef "sys/class/block/mmcblk0p$number" ] &&
+        [ "$(cat "$dir/partition")" = "$number" ] &&
+        [ "$(cat "$dir/start")" = "$start" ] &&
+        [ "$(cat "$dir/size")" = "$length" ] || return 1
+        printf 'p%s start=%s sectors=%s\n' "$number" "$start" "$length"
+    done < "$work/rows"
+    for node in dev/mmcblk0p* sys/class/block/mmcblk0p* sys/block/mmcblk0/mmcblk0p*; do
+        [ -e "$node" ] || [ -L "$node" ] || continue
+        grep -Fxq -e "${node##*p}" "$work/numbers" || return 1
+    done
+}
+recheck() {
+    now=$(identity) && [ "$now" = "$initial" ] || stop 'Active media or identity changed.'
+    first=$(od -An -tx1 -j 450 -N 1 dev/mmcblk0) || stop 'Cannot read first MBR partition type.'
+    case $(printf '%s' "$first" | tr -d ' ') in
+        05|0f|85) stop 'Extended MBR may contain logical partitions. Installation blocked.';;
+        [0-9a-f][0-9a-f]) ;;
+        *) stop 'Missing MBR partition type. Installation blocked.';;
+    esac
+    empty_slots 462 48 || stop 'Cannot exclude eMMC p2 in the MBR. Installation blocked.'
+    if [ "$erase" = yes ]; then
+        [ "$gpt" = yes ] && [ "$(printf '%s' "$first" | tr -d ' ')" = ee ] || stop 'Replacement requires a validated paired GPT.'
+        current=$(snapshot) && [ "$current" = "$token" ] || stop 'Partition table changed.'
+        [ -z "$expected" ] || [ "$expected" = "$token" ] || stop 'Layout SHA256 mismatch.'
+        rows=$(layout) || stop 'Requires multiple GPT partitions matching sysfs.'
+        return
+    fi
+    for node in dev/mmcblk0p* sys/class/block/mmcblk0p* sys/block/mmcblk0/mmcblk0p*; do
+        case ${node##*/} in mmcblk0p1) continue;; esac
+        if [ -e "$node" ] || [ -L "$node" ]; then stop 'Existing eMMC p2 or additional partition. Installation blocked.'; fi
+    done
+    if [ "$gpt" = yes ]; then
+        empty_slots 1152 16256 || stop 'Cannot exclude eMMC p2 in the GPT. Installation blocked.'
+    fi
+}
+recheck
+summary="Source: /dev/mmcblk1 SD CID=$sd
+Verified raw SHA256:
+$sha
+Target: /dev/mmcblk0 eMMC $name ($sectors x 512 bytes)
+CID=$cid"
+if [ "$erase" = yes ]; then
+    review="$summary
+Existing partitions to destroy (512-byte sectors):
+$rows
+LAYOUT_SHA256=$token"
+    if [ "$mode" = dialog ]; then
+        printf '%s\n' "$review" > "$work/review" || stop 'Cannot prepare partition review.'
+        ui --textbox "$work/review" 0 0 || cancel
+    else
+        summary=$review
+    fi
+fi
+if [ "$mode" = check ]; then
+    printf '%s\n' "$summary" "Backup GPT present: $gpt"
+    if [ "$gpt" = yes ]; then printf 'Backup GPT: %s\n' "$range"; fi
+    printf '%s\n' 'CHECK ONLY: no write requested'
+    exit 0
+fi
+if [ "$mode" = dialog ]; then
+    ui --defaultno --yesno "$summary
+
+Replace the first 1 GiB including bootloader, partition table and boot files. ALL existing data may become inaccessible. Not a secure erase. RAM settings are not copied. No automatic backup or rollback.
+
+Have you verified an external backup, recovery SD, correct board, stable power and exclusive access? Never swap cards or interrupt the write." 0 0 || cancel
+    if [ "$erase" = yes ]; then
+        answer=$(ui --inputbox "Destroy ALL listed partitions on /dev/mmcblk0, including any data partitions. Type ERASE EXISTING to authorize replacement or cancel." 0 0) || cancel
+        [ "$answer" = 'ERASE EXISTING' ] || stop 'Replacement not authorized. No write requested.'
+    fi
+    if [ "$gpt" = yes ]; then
+        answer=$(ui --inputbox "Separate authorization: after image readback, also zero and verify the backup GPT outside the image at the end of /dev/mmcblk0, $range. This destroys partition recovery metadata. Type CLEAR GPT or cancel the entire install." 0 0) || cancel
+        [ "$answer" = 'CLEAR GPT' ] || stop 'GPT clearance not authorized. No write requested.'
+        clear=yes
+    fi
+    answer=$(ui --inputbox "FINAL: overwrite /dev/mmcblk0 now (first 1 GiB; clear backup GPT: $gpt). Check the physical target and type its full eMMC CID:
+$cid" 0 0) || cancel
+fi
+[ "$answer" = "$cid" ] || stop 'CID mismatch. No write requested.'
+[ "$clear" = "$gpt" ] || stop 'GPT clearance authorization does not match preflight. No write requested.'
+set -- "$sha" --write "$cid"
+if [ "$clear" = yes ]; then set -- "$@" --clear-backup-gpt; fi
+if [ "$mode" = dialog ]; then
+    ui --infobox 'Rechecking, writing and verifying. Do NOT interrupt, remove SD or disconnect power.' 0 0 || cancel
+fi
+recheck
+failure='Installation not confirmed. eMMC may be partially overwritten. Keep SD inserted. Do not reboot or retry. Inspect before recovery.'
+result=$("$writer" "$@" 2>&1) || stop "$failure
+$result"
+[ "${result##*'
+'}" = "READBACK VERIFIED: $sha" ] || stop "$failure"
+if [ "$gpt" = yes ]; then
+    printf '%s\n' "$result" | grep -Fxq 'BACKUP GPT CLEARED and verified' || stop "$failure"
+fi
+success="READBACK VERIFIED: $sha
+Backup GPT cleared and verified: $gpt
+Boot is untested. No automatic reboot. To test eMMC alone, manually shut down safely, remove SD only after power-off, then power on."
+if [ "$mode" = dialog ]; then ui --msgbox "$success" 0 0; else printf '%s\n' "$success"; fi

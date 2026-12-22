@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Build and test optional diskless setup tools
+        run: sh rockpi4/rockpi4-tools/test.sh
       - name: Build, install and test ALSA UCM
         run: sh rockpi4/rockpi4b-plus-ucm/test.sh
       - name: Verify firmware and U-Boot APKs and kernel recipe sources
