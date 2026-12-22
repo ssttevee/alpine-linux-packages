@@ -4,7 +4,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 volume=
 trust=(--tmpfs /etc/apk/keys:uid=10000,gid=10000,mode=0755)
 base_packages=(rockpi4b-plus-firmware-1.0.0-r2 u-boot-rockpi4-2026.07-r2)
-extras=(rockpi4-tools-0.5.0-r1 rockpi4b-plus-ucm-1.0.0-r0)
+extras=(rockpi4-tools-0.5.0-r2 rockpi4b-plus-ucm-1.0.0-r0)
 
 resolve_release() {
     local fields

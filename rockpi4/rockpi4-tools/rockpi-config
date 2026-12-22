@@ -14,7 +14,8 @@ Usage: rockpi-config [--help | --check | [--json] COMMAND [arguments]]
   interfaces list | interfaces enable|disable|set [NAME ...]
   persistence status|verify | persistence enable NAME ...
   storage status|inspect|detach|create|adopt
-  storage install check SHA256 | storage install write SHA256 CID --backup-confirmed [--clear-backup-gpt]
+  storage install check SHA256 [--erase-existing [LAYOUT_SHA256]]
+  storage install write SHA256 CID --backup-confirmed [--erase-existing LAYOUT_SHA256] [--clear-backup-gpt]
   lbu setup|status|commit | apk-cache setup|status
   hostname set NAME | timezone set AREA | {ssh|network|ntp} enable|disable
   network dhcp IFACE | network static IFACE CIDR GATEWAY

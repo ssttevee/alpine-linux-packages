@@ -44,7 +44,7 @@ firmware
 loader
 optional_packages
 check_export 4
-[[ -s $out/aarch64/rockpi4-tools-0.5.0-r1.apk ]]
+[[ -s $out/aarch64/rockpi4-tools-0.5.0-r2.apk ]]
 [[ -s $out/aarch64/rockpi4b-plus-ucm-1.0.0-r0.apk ]]
 
 keys=("$out"/keys/*.rsa.pub)
@@ -58,7 +58,7 @@ mv "$scratch/key" "${keys[0]}"
 mv "$scratch/other" "${keys[1]}"
 
 # A valid APK twice plus an unused key passes simple count and union-trust checks.
-tools=$out/aarch64/rockpi4-tools-0.5.0-r1.apk
+tools=$out/aarch64/rockpi4-tools-0.5.0-r2.apk
 ucm=$out/aarch64/rockpi4b-plus-ucm-1.0.0-r0.apk
 mv "$ucm" "$scratch/original.apk"
 cp "$tools" "$ucm"
