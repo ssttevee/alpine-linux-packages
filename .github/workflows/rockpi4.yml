@@ -54,7 +54,7 @@ jobs:
       - name: Check default release, lock drift and unsupported tracks
         if: matrix.version == '3.25.1'
         run: bash rockpi4/test.sh --resolve-only
-      - name: Resolve signed indexes and verify effective board config
+      - name: Resolve pinned recipes and verify effective board config
         env:
           ALPINE_VERSION: ${{ matrix.version }}
           KERNEL_TRACK: ${{ matrix.track }}
