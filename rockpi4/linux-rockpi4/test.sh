@@ -42,7 +42,7 @@ cd "${1:?usage: sh test.sh /path/to/generated/linux-rockpi4}"
 unset FLAVOR _flavors provider_priority
 CARCH=aarch64 CBUILD_ARCH=aarch64 srcdir=$PWD/src
 . ./APKBUILD
-expected=${2:-6.18.44-r0}
+expected=${2:-7.3.9-r0}
 [ "$pkgname-$pkgver-r$pkgrel" = "linux-rockpi4-$expected" ] || {
     echo "Expected linux-rockpi4-$expected, got $pkgname-$pkgver-r$pkgrel" >&2
     exit 1
@@ -59,6 +59,7 @@ baselines = {
     '7.3.9-r0': 'e4a9315c0b760d40146f98450ce7e8a075f00561aa98fee3a30375fb40ed427b15802bdfeb60edb14f3455cef3a547115ff60d046827446f1c16edaa135138d5',
     '6.18.70-r0': 'cfed95f1c0e4d8e302715ea71fbf8e1d6167ecb33ec899f21201663d9e0269af0d331b52b0c9966ddb83d45dcb74b683bbf17a27ab3086246f4737d7d066c6e7',
     '6.18.68-r0': 'cfed95f1c0e4d8e302715ea71fbf8e1d6167ecb33ec899f21201663d9e0269af0d331b52b0c9966ddb83d45dcb74b683bbf17a27ab3086246f4737d7d066c6e7',
+    '6.18.60-r0': 'cfed95f1c0e4d8e302715ea71fbf8e1d6167ecb33ec899f21201663d9e0269af0d331b52b0c9966ddb83d45dcb74b683bbf17a27ab3086246f4737d7d066c6e7',
     '6.18.44-r0': '9d6b0f3290b58cc098b678375c9481b42da9e43d8d2f7d5eee0b4b22e09118c02bf6940334a8ec066eba2ad689f160a74e79ff4f0d38775102526a8c73c216a8',
 }
 config = pathlib.Path('rockpi4.aarch64.config').read_bytes()

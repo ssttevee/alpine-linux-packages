@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import unittest
 from unittest.mock import patch
@@ -12,31 +13,29 @@ class Resolution(unittest.TestCase):
         self.records = [dict(name=name, arch='aarch64', **self.lock[name])
                         for name in ('alpine-release', 'linux-lts')]
 
+    def test_tag_locks(self):
+        for series, version, kernel, commit in (
+                ('3.24', '3.24.4', '6.18.60-r0', '105b835acd9971b9770fb61f5a1ddcc133c180dc'),
+                ('3.25', '3.25.1', '7.3.9-r0', '23591324c1a3658d08c79dbf8ddda4dec89627a4')):
+            with self.subTest(series=series):
+                self.assertEqual(json.loads(resolve.STABLE[series].read_text()), {
+                    'version': version, 'branch': series, 'arch': 'aarch64',
+                    'alpine-release': {'version': version + '-r0', 'commit': commit},
+                    'linux-lts': {'version': kernel, 'commit': commit}})
+
     def test_match(self):
         self.assertEqual(resolve.check(self.lock['version'], self.records, self.lock), self.lock)
 
     def test_stable_selection(self):
-        self.assertEqual(self.lock['version'], '3.24.4')
-        self.assertEqual(self.lock['linux-lts'], {
-            'version': '6.18.70-r0', 'commit': '358409ac212c1a82274cb677e76e883dd2482189'})
-        with patch.object(resolve, 'query', return_value=self.records) as query:
-            self.assertEqual(resolve.resolve('3.24.4', 'lts'), self.lock)
-            query.assert_called_once_with('3.24')
-        stable = json.loads(resolve.STABLE['3.25'].read_text())
-        records = [dict(name=name, arch='aarch64', **stable[name])
-                   for name in ('alpine-release', 'linux-lts')]
-        with patch.object(resolve, 'query', return_value=records) as query:
-            selected = resolve.resolve(None, 'lts')
-            self.assertEqual(selected['version'], '3.25.1')
-            self.assertEqual(selected, stable)
-            self.assertEqual(selected['linux-lts'], {
-                'version': '7.3.10-r0', 'commit': 'ce7676f682c4ee3534dce9e7c57ffc98942e9820'})
-            query.assert_called_once_with('3.25')
-            self.assertEqual(resolve.resolve('3.25.1', 'lts'), selected)
-            records[1]['version'] = '7.3.10-r1'
-            with self.assertRaisesRegex(ValueError, 'drift'):
-                resolve.resolve('3.25.1', 'lts')
-        with patch.object(resolve, 'query') as query:
+        for version, series in [('3.24.4', '3.24'), ('3.25.1', '3.25'), (None, '3.25')]:
+            lock = json.loads(resolve.STABLE[series].read_text())
+            with patch.object(resolve, 'query', side_effect=AssertionError('live index')), \
+                    patch.object(resolve, 'tag_records',
+                                 return_value=[dict(name=n, arch='aarch64', **lock[n])
+                                               for n in ('alpine-release', 'linux-lts')]) as tags:
+                self.assertEqual(resolve.resolve(version, 'lts'), lock)
+                tags.assert_called_once_with(lock['version'], lock)
+        with patch.object(resolve, 'tag_records') as query:
             for version, track in [(None, 'current'), ('3.25.1', 'current'),
                                    ('3.25.0', 'lts'), ('3.26.0', 'lts')]:
                 with self.assertRaises(ValueError):
@@ -47,9 +46,9 @@ class Resolution(unittest.TestCase):
         current = json.loads(resolve.CURRENT.read_text())
         row = dict(name='linux-lts', arch='aarch64', **current['linux-lts'])
         selected = resolve.select_current(self.lock, [row], current)
-        with patch.object(resolve, 'query', side_effect=[self.records, [row]]) as query:
+        with patch.object(resolve, 'query', side_effect=AssertionError('live index')), \
+                patch.object(resolve, 'tag_records', return_value=self.records):
             self.assertEqual(resolve.resolve('3.24.4', 'current'), dict(selected, kernel_source='edge/main'))
-            query.assert_called_with('3.24', edge=True)
         self.assertEqual(selected['linux-lts'], current['linux-lts'])
         self.assertEqual(selected['linux-lts'], {
             'version': '7.3.10-r0', 'commit': '772649b9a3d703828c5419e5294287a055515e5d'})
@@ -62,10 +61,64 @@ class Resolution(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve.select_current(dict(self.lock, version='3.25.0'), [row], current)
 
+    def test_candidate(self):
+        with patch('sys.argv', ['resolve.py', '--candidate', '3.24.4']), \
+                patch('sys.stdout', new_callable=io.StringIO) as output, \
+                patch.object(resolve, 'query', side_effect=AssertionError('live index')), \
+                patch.object(resolve, 'tag_records', return_value=self.records) as tags:
+            resolve.main()
+            tags.assert_called_once_with('3.24.4', None)
+            self.assertEqual(json.loads(output.getvalue()), self.lock)
+
+    def test_tag_verification(self):
+        ref = 'refs/tags/v3.24.4'
+        tag = 'a' * 40
+        sha = self.lock['linux-lts']['commit']
+        remote = f'{tag}\t{ref}\n{sha}\t{ref}^{{}}\n'
+
+        def fixture(cmd, **kwargs):
+            if 'ls-remote' in cmd:
+                self.assertIn(resolve.GITLAB, cmd)
+                return advertised
+            if 'fetch' in cmd:
+                self.assertIn(f'{ref}:{ref}', cmd)
+            if 'rev-parse' in cmd:
+                return tag if cmd[-1] == ref + '^{tag}' else sha
+            if 'cat-file' in cmd:
+                return {sha + ':main/alpine-base/APKBUILD': 'pkgver=3.24.4\npkgrel=0',
+                        sha + ':main/linux-lts/APKBUILD': 'pkgver=6.18.60\npkgrel=0'}[cmd[-1]]
+            return ''
+
+        with patch.object(resolve.subprocess, 'check_output', side_effect=fixture):
+            advertised = remote
+            self.assertEqual(resolve.tag_records('3.24.4', None), self.records)
+            for advertised in ('', remote.replace('tags/', 'heads/'), remote.replace(tag, 'b'*40),
+                               remote.replace(sha, 'b'*40), remote.splitlines()[0], remote * 2):
+                with self.assertRaisesRegex(ValueError, 'disagree'):
+                    resolve.tag_records('3.24.4', None)
+            for name in ('alpine-release', 'linux-lts'):
+                lock = copy.deepcopy(self.lock)
+                lock[name]['commit'] = 'b'*40
+                with self.assertRaisesRegex(ValueError, 'moved'):
+                    resolve.tag_records('3.24.4', lock)
+
+    def test_literal_recipes(self):
+        valid = 'pkgver=7.3.9\npkgrel=1\n'
+        self.assertEqual(resolve.recipe_version(valid + 'exit 1\n'), '7.3.9-r1')
+        for bad in ('pkgver=7.3.9', 'pkgrel=0', valid * 2, valid + 'pkgrel=$rev',
+                    valid + 'export pkgrel=2', 'pkgver=$(false)\npkgrel=1',
+                    'pkgver=7.3.9\npkgrel=1; exit 0', 'pkgver=7.3.9\npkgrel=1.2'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                resolve.recipe_version(bad)
+
     def test_invalid_version(self):
         for version in ('', 'edge', '3.24', '3.24.4\n', 'v3.24.4', '3.24.04'):
             with self.assertRaises(ValueError):
                 resolve.branch(version)
+            with patch.object(resolve.subprocess, 'check_output') as git:
+                with self.assertRaises(ValueError):
+                    resolve.tag_records(version, None)
+                git.assert_not_called()
 
     def test_drift(self):
         for index in range(2):

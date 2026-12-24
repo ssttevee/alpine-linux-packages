@@ -1,14 +1,17 @@
-"""Resolve the board kernel from Alpine's authenticated aarch64 main index."""
+"""Resolve the board kernel from an exact Alpine aports release tag."""
 import argparse
 import json
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 DEFAULT_BRANCH = '3.25'
 LOCK = Path(__file__).with_name('alpine-3.25.lock.json')
 CURRENT = LOCK.with_name('current.lock.json')
 STABLE = {'3.24': LOCK.with_name('alpine.lock.json'), '3.25': LOCK}
+GITHUB = 'https://github.com/alpinelinux/aports.git'
+GITLAB = 'https://gitlab.alpinelinux.org/alpine/aports.git'
 
 
 def branch(version):
@@ -54,8 +57,49 @@ def check(version, records, lock):
     if result['alpine-release']['version'].split('-')[0] != version:
         raise ValueError(f"requested {version}, main offers {result['alpine-release']['version']}")
     if lock != result and lock is not None:
-        raise ValueError(f'Alpine lock drift; signed index resolves to {result}')
+        raise ValueError(f'Alpine lock drift; resolved to {result}')
     return result
+
+
+def recipe_version(text):
+    fields = {}
+    for line in text.splitlines():
+        if re.search(r'\b(pkgver|pkgrel)\s*\+?=', line):
+            match = re.fullmatch(r'(pkgver|pkgrel)=([0-9.]+)', line)
+            if not match or match[1] in fields:
+                raise ValueError('expected unique literal pkgver and pkgrel')
+            fields[match[1]] = match[2]
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', fields.get('pkgver', '')) or not re.fullmatch(
+            r'[0-9]+', fields.get('pkgrel', '')):
+        raise ValueError('invalid recipe version')
+    return f"{fields['pkgver']}-r{fields['pkgrel']}"
+
+
+def tag_records(version, lock):
+    branch(version)  # Validate before constructing any Git arguments.
+    ref = f'refs/tags/v{version}'
+    with tempfile.TemporaryDirectory() as repo:
+        def git(*args):
+            return subprocess.check_output(['git', '-C', repo, *args], text=True)
+
+        git('init', '--bare', '-q')
+        git('remote', 'add', 'origin', GITHUB)
+        git('fetch', '-q', '--depth=1', '--filter=blob:none', '--no-tags', 'origin', f'{ref}:{ref}')
+        tag = git('rev-parse', '--verify', ref + '^{tag}').strip()
+        commit = git('rev-parse', '--verify', ref + '^{commit}').strip()
+        if lock is None:
+            peeled = ref + '^{}'
+            remote = git('ls-remote', '--exit-code', GITLAB, ref, peeled)
+            expected = [f'{tag}\t{ref}', f'{commit}\t{peeled}']
+            if sorted(remote.splitlines()) != sorted(expected):
+                raise ValueError(f'GitLab and GitHub disagree on {ref}')
+        elif any(lock[name]['commit'] != commit for name in ('alpine-release', 'linux-lts')):
+            raise ValueError(f'{ref} moved or lock commits disagree: {commit}')
+        records = []
+        for name, package in [('alpine-release', 'alpine-base'), ('linux-lts', 'linux-lts')]:
+            text = git('cat-file', 'blob', f'{commit}:main/{package}/APKBUILD')
+            records.append(dict(name=name, arch='aarch64', commit=commit, version=recipe_version(text)))
+        return records
 
 
 def resolve(version, kernel):
@@ -72,12 +116,11 @@ def resolve(version, kernel):
         raise ValueError('lock does not match Alpine branch')
     if kernel == 'current' and series != '3.24':
         raise ValueError('current kernel not qualified for this Alpine release')
-    resolved = check(version, query(series), lock)
+    resolved = check(version, tag_records(version, lock), lock)
     if kernel == 'current':
         current = json.loads(CURRENT.read_text())
-        if current['version'] != version:
-            raise ValueError('current kernel not qualified for this Alpine release')
-        resolved = select_current(resolved, query(series, edge=True), current)
+        row = dict(name='linux-lts', arch='aarch64', **current['linux-lts'])
+        resolved = select_current(resolved, [row], current)
         resolved['kernel_source'] = 'edge/main'
     return resolved
 
@@ -97,7 +140,7 @@ def main():
                 parser.error('--candidate updates the stable lock only')
             if not args.version:
                 parser.error('--candidate requires a version')
-            resolved = check(version, query(branch(version)), None)
+            resolved = check(version, tag_records(version, None), None)
         else:
             resolved = resolve(version, args.kernel)
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
